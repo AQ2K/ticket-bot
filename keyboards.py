@@ -39,6 +39,7 @@ CB_ADV = "menu:adv"  # قائمة البحث المتقدم (TikTok / Instagram 
 CB_GUIDE_DORKS = "guide:dorks"  # ورقة أوامر Google Dorks
 CB_ACTION = "a"  # a:<رمز>        ← تنفيذ إجراء تُعرض نتيجته داخل تيليجرام
 CB_PAGE = "p"  # p:<رمز>:<صفحة> ← التنقل بين صفحات نتائج البحث
+CB_CLEANER = "igc"  # igc:<إجراء>[:<قيمة>] ← تصفية متابعي Instagram (للمالك فقط)
 
 # ═══════════════════════════════════════════════════════════
 # 📂 الأقسام
@@ -392,6 +393,7 @@ def help_text(is_admin: bool, search_provider: str | None = None, stories_enable
             "\n<b>👑 أوامر المالك:</b>\n"
             "/stats — إحصائيات البوت\n"
             "/broadcast — إرسال رسالة جماعية لكل المستخدمين\n"
+            "/clean — 🧹 تصفية متابعي حسابك على Instagram (للمالك فقط)\n"
             + search_status_text(search_provider)
             + stories_status_text(stories_enabled)
         )
@@ -442,18 +444,19 @@ def _cat(key: str) -> Btn:
     return Btn(CATEGORIES[key]["title"], callback_data=f"{CB_CATEGORY}:{key}")
 
 
-def main_menu_keyboard() -> InlineKeyboardMarkup:
-    """🏠 القائمة الرئيسية."""
-    return InlineKeyboardMarkup(
-        [
-            [_cat("dorks")],
-            [Btn("🕵️ البحث المتقدم", callback_data=CB_ADV), _cat("accounts")],
-            [_cat("domain"), _cat("ip")],
-            [_cat("phone"), _cat("user")],
-            [_cat("docs"), _cat("email")],
-            [_cat("leaks")],
-        ]
-    )
+def main_menu_keyboard(owner: bool = False) -> InlineKeyboardMarkup:
+    """🏠 القائمة الرئيسية — زر تصفية المتابعين يظهر للمالك فقط."""
+    rows = [
+        [_cat("dorks")],
+        [Btn("🕵️ البحث المتقدم", callback_data=CB_ADV), _cat("accounts")],
+        [_cat("domain"), _cat("ip")],
+        [_cat("phone"), _cat("user")],
+        [_cat("docs"), _cat("email")],
+        [_cat("leaks")],
+    ]
+    if owner:
+        rows.append([Btn("🧹 تصفية متابعي Instagram", callback_data=f"{CB_CLEANER}:home")])
+    return InlineKeyboardMarkup(rows)
 
 
 ADV_MENU_TEXT = (
@@ -598,3 +601,372 @@ def dorks_keyboard() -> InlineKeyboardMarkup:
             [Btn("📚 دليل المصادر", callback_data=CB_GUIDE), Btn("🏠 القائمة الرئيسية", callback_data=CB_BACK)],
         ]
     )
+
+
+# ═══════════════════════════════════════════════════════════
+# 🧹 تصفية متابعي Instagram (للمالك فقط)
+# ═══════════════════════════════════════════════════════════
+
+CLEANER_PAGE_SIZE = 8
+
+CLEANER_MODES: dict[str, dict[str, str]] = {
+    "unfollow": {
+        "button": "🚫 من لا يتابعني",
+        "title": "🚫 حسابات تتابعها ولا تتابعك",
+        "verb": "إلغاء متابعة",
+        "selected": "المحدَّد لإلغاء المتابعة",
+        "running": "جاري إلغاء المتابعة",
+        "empty": "🎉 كل من تتابعهم يتابعونك — لا يوجد ما يُلغى.",
+    },
+    "remove": {
+        "button": "👻 المتابعون الوهميون",
+        "title": "👻 متابعون مشتبه بأنهم وهميون",
+        "verb": "حذف",
+        "selected": "المحدَّد للحذف",
+        "running": "جاري حذف المتابعين",
+        "empty": "🎉 لم أجد متابعين مشتبهاً بهم.",
+    },
+}
+
+CLEANER_SIGNALS = {
+    "nopic": "بدون صورة",
+    "digits": "يوزر عشوائي",
+    "noname": "بدون اسم",
+    "noposts": "بدون منشورات",
+    "massfollow": "يتابع الآلاف",
+    "active": "ينشر",
+}
+
+CLEANER_RISK_NOTE = (
+    "⚠️ <i>الأتمتة مخالفة لشروط Instagram — حدود الحماية تقلّل خطر التقييد أو الحظر ولا تلغيه.</i>"
+)
+
+CLEANER_EXPIRED_TEXT = "⌛ انتهت صلاحية القائمة (أُعيد تشغيل البوت أو بدأ التنفيذ) — أعد الفحص."
+CLEANER_SCAN_BUSY_TEXT = "⏳ يوجد فحص جارٍ بالفعل — انتظر حتى ينتهي أو ألغِه."
+CLEANER_JOB_BUSY_TEXT = "⚙️ توجد عملية تصفية جارية — أوقفها أولاً من «📊 العملية الجارية»."
+CLEANER_NOTHING_SELECTED_TEXT = "☝️ حدّد حساباً واحداً على الأقل."
+CLEANER_CANCELLED_TEXT = "❌ <b>أُلغي الفحص.</b>"
+CLEANER_DONE_PING_TEXT = "🔔 انتهت عملية التصفية — التفاصيل في الرسالة أعلاه."
+CLEANER_UNEXPECTED_TEXT = "خطأ غير متوقع — راجع سجلات البوت."
+
+CLEANER_INCOMPLETE_UNFOLLOW_TEXT = (
+    "⚠️ قائمة متابعيك أكبر من الحد الذي يقرؤه البوت، فلا يمكن معرفة من لا يتابعك بدقة.\n"
+    "لن أعرض قائمة ناقصة حتى لا تُلغى متابعة حسابات تتابعك فعلاً."
+)
+CLEANER_EMPTY_FOLLOWERS_TEXT = (
+    "⚠️ <b>قائمة متابعيك رجعت فارغة</b> — غالباً خلل من Instagram وليست الحقيقة.\n"
+    "لم أحدّد أي حساب تلقائياً: تأكد من صفحتك قبل أن تحدّد شيئاً."
+)
+CLEANER_INCOMPLETE_REMOVE_TEXT = "ℹ️ قائمة متابعيك طويلة جداً — فُحص أحدث جزء منها فقط."
+CLEANER_INCOMPLETE_FOLLOWING_TEXT = (
+    "⚠️ تعذّرت قراءة قائمة من تتابعهم كاملة، فلا يمكن استثناء أصدقائك بدقة — أعد المحاولة لاحقاً."
+)
+
+
+def _igc(action: str, value: object = None) -> str:
+    return f"{CB_CLEANER}:{action}" if value is None else f"{CB_CLEANER}:{action}:{value}"
+
+
+def cleaner_cooldown_alert(remaining: str) -> str:
+    return f"⛔ فترة تهدئة إجبارية بعد تحذير Instagram — الباقي: {remaining}."
+
+
+def cleaner_setup_text() -> str:
+    """شاشة التصفية قبل إضافة جلسة الحساب."""
+    return (
+        "🧹 <b>تصفية متابعي Instagram</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "🔐 <b>لم تُضف جلسة حسابك بعد.</b> لتفعيل الميزة (مرة واحدة):\n"
+        "1️⃣ من كمبيوتر: سجّل الدخول في instagram.com بالحساب الذي تريد تصفيته\n"
+        "2️⃣ افتح أدوات المطوّر (F12) ← Application ← Cookies ← instagram.com وانسخ قيمة <code>sessionid</code>\n"
+        "3️⃣ GitHub ← Settings ← Secrets and variables ← Actions ← New repository secret\n"
+        "    الاسم: <code>IG_CLEAN_SESSIONID</code> والقيمة: الكوكي\n"
+        "4️⃣ تبويب Actions ← 🤖 تشغيل بوت OSINT ← <b>Run workflow</b>\n\n"
+        "<b>اقرأ قبل التفعيل:</b>\n"
+        "• هذه الجلسة تعطي تحكماً كاملاً بحسابك — لا تضعها إلا كسرّ (Secret) ولا تشاركها مع أحد.\n"
+        "• البوت يعمل من خوادم GitHub، وقد يُبطل Instagram الجلسة أو يطلب تحققاً عند استخدامها من خادم.\n"
+        "• لا تسجّل الخروج من المتصفح الذي نسخت منه الكوكي (تسجيل الخروج يُبطلها).\n\n"
+        f"{CLEANER_RISK_NOTE}"
+    )
+
+
+def cleaner_job_summary(job: dict) -> str:
+    """سطر مختصر عن آخر عملية (في الشاشة الرئيسية للتصفية)."""
+    verb = CLEANER_MODES[job["mode"]]["verb"]
+    state = {
+        "running": "⚙️ عملية جارية",
+        "done": "✅ آخر عملية اكتملت",
+        "stopped": "⏹ آخر عملية أُوقفت",
+        "blocked": "⛔ آخر عملية أوقفها Instagram",
+        "session": "🔐 آخر عملية توقفت (الجلسة)",
+        "failed": "⚠️ آخر عملية توقفت (أخطاء)",
+    }[job["status"]]
+    return f"{state}: {verb} — <b>{job['done']:,}</b> / <b>{job['total']:,}</b>"
+
+
+def cleaner_home_text(
+    *, hour_used: int, hour_cap: int, day_used: int, day_cap: int, whitelist: int, job_line: str, cooldown: str, reason: str
+) -> str:
+    """الشاشة الرئيسية للتصفية (cooldown = المدة الباقية من التهدئة كنص، أو فارغ)."""
+    lines = [
+        "🧹 <b>تصفية متابعي Instagram</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "",
+        "🔐 الجلسة: ✅ مضافة",
+        f"📊 العمليات: آخر ساعة <b>{hour_used}/{hour_cap}</b> · آخر 24 ساعة <b>{day_used}/{day_cap}</b>",
+        f"⭐ الاستثناءات الدائمة: <b>{whitelist:,}</b>",
+    ]
+    if job_line:
+        lines.append(job_line)
+    if cooldown:
+        lines += ["", f"⛔ <b>فترة تهدئة إجبارية</b> — الباقي: <b>{cooldown}</b>", f"<i>{reason}</i>"]
+    lines += [
+        "",
+        "اختر نوع التصفية 👇",
+        "سأعرض لك القائمة أولاً، وأنت تحدّد من يُشمل قبل أي تنفيذ.",
+    ]
+    return "\n".join(lines)
+
+
+def cleaner_home_keyboard(*, has_job: bool, whitelist: int) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            Btn(CLEANER_MODES["unfollow"]["button"], callback_data=_igc("scan", "unfollow")),
+            Btn(CLEANER_MODES["remove"]["button"], callback_data=_igc("scan", "remove")),
+        ]
+    ]
+    if has_job:
+        rows.append([Btn("📊 العملية الجارية / الأخيرة", callback_data=_igc("status"))])
+    rows.append([Btn("🛡️ حدود الحماية", callback_data=_igc("limits"))])
+    if whitelist:
+        rows.append([Btn(f"🗑 مسح الاستثناءات ({whitelist:,})", callback_data=_igc("wlclear"))])
+    rows.append([Btn("🔙 رجوع", callback_data=CB_BACK)])
+    return InlineKeyboardMarkup(rows)
+
+
+def cleaner_back_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[Btn("🧹 رجوع للتصفية", callback_data=_igc("home"))]])
+
+
+def cleaner_cancel_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[Btn("❌ إلغاء الفحص", callback_data=_igc("cancel"))]])
+
+
+def cleaner_scan_text(following: int, followers: int) -> str:
+    return (
+        "🔎 <b>جاري قراءة قوائم حسابك...</b>\n\n"
+        f"👤 تتابعهم: <b>{following:,}</b>\n"
+        f"👥 متابعوك: <b>{followers:,}</b>\n\n"
+        "⏳ القراءة متمهّلة عمداً حمايةً للحساب — قد تستغرق عدة دقائق."
+    )
+
+
+def cleaner_deep_text(done: int, total: int) -> str:
+    return (
+        "🔬 <b>جاري الفحص الأدق...</b>\n\n"
+        f"تم فحص <b>{done}</b> / <b>{total}</b> حساب (منشوراته وعدد من يتابعهم).\n\n"
+        "⏳ طلب واحد لكل حساب بتأخير عشوائي — حمايةً للحساب."
+    )
+
+
+def cleaner_error_text(error: str, cooldown: str = "") -> str:
+    """فشل الفحص. error نص HTML جاهز من ‎ig_cleaner‎."""
+    text = f"⚠️ <b>توقف الفحص</b>\n\n{error}"
+    if cooldown:
+        text += f"\n\n⛔ لن يبدأ أي فحص أو تنفيذ جديد قبل انتهاء فترة التهدئة: <b>{cooldown}</b>."
+    return text
+
+
+def _cleaner_pages(total: int) -> int:
+    return max(1, -(-total // CLEANER_PAGE_SIZE))
+
+
+def _cleaner_entry(number: int, item: dict, selected: bool) -> str:
+    """سطر حساب في القائمة: رقم، علامة التحديد، رابط الحساب، الاسم، وأسباب الاشتباه."""
+    username = item["username"]
+    line = f'{number}. {"✅" if selected else "⬜"} <a href="https://www.instagram.com/{username}/">@{username}</a>'
+    if item.get("verified"):
+        line += " ☑️ موثّق"
+    name = item.get("name") or ""
+    if name:
+        short = name if len(name) <= 24 else name[:23] + "…"
+        line += f" — {short.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')}"
+    signals = list(item.get("signals", ()))
+    counts = item.get("counts")
+    numbers = ""
+    if counts and counts.get("following") is not None and counts.get("followers") is not None:
+        numbers = f"يتابع {counts['following']:,} ومتابعوه {counts['followers']:,}"
+        signals = [signal for signal in signals if signal != "massfollow"]  # الأرقام نفسها تغني عن الوصف
+    details = [CLEANER_SIGNALS[signal] for signal in signals] + ([numbers] if numbers else [])
+    if details:
+        line += f"\n     <i>{' · '.join(details)}</i>"
+    return line
+
+
+def cleaner_scan_summary(following: int, followers: int) -> str:
+    """ما قرأه الفحص فعلياً — ليقارنه المالك بأرقام صفحته قبل التنفيذ."""
+    return (
+        f"📊 قرأت من حسابك: تتابع <b>{following:,}</b> · يتابعك <b>{followers:,}</b>\n"
+        "<i>إن اختلف الرقمان كثيراً عن صفحتك فالقراءة ناقصة — لا تنفّذ.</i>"
+    )
+
+
+def cleaner_list_text(
+    mode: str, candidates: list[dict], selected: set[str], page: int, note: str = "", summary: str = ""
+) -> str:
+    """صفحة من قائمة المرشّحين. المالك يضغط رقم الحساب لتحديده أو إلغاء تحديده."""
+    meta = CLEANER_MODES[mode]
+    if not candidates:
+        return "\n\n".join(part for part in (f"<b>{meta['title']}</b>", note or meta["empty"], summary) if part)
+    pages = _cleaner_pages(len(candidates))
+    page = min(max(page, 0), pages - 1)
+    start = page * CLEANER_PAGE_SIZE
+    lines = [
+        f"<b>{meta['title']}</b> — <b>{len(candidates):,}</b> حساب",
+        f"☑️ {meta['selected']}: <b>{len(selected):,}</b> · صفحة {page + 1}/{pages}",
+        "",
+    ]
+    if summary:
+        lines += [summary, ""]
+    for offset, item in enumerate(candidates[start : start + CLEANER_PAGE_SIZE]):
+        lines.append(_cleaner_entry(start + offset + 1, item, item["id"] in selected))
+    lines += ["", "👇 اضغط رقم الحساب لتحديده أو إلغاء تحديده، واضغط اسمه لفتح صفحته."]
+    if mode == "remove":
+        lines.append("ℹ️ <i>التصنيف تقديري — راجع القائمة قبل التنفيذ.</i>")
+    if note:
+        lines += ["", note]
+    return "\n".join(lines)
+
+
+def cleaner_list_keyboard(
+    mode: str, candidates: list[dict], selected: set[str], page: int, *, deep: int = 0
+) -> InlineKeyboardMarkup:
+    """أزرار القائمة: أرقام التحديد، التنقل، تحديد/إلغاء الكل، الفحص الأدق، والمتابعة للتأكيد."""
+    if not candidates:
+        return cleaner_back_keyboard()
+    pages = _cleaner_pages(len(candidates))
+    page = min(max(page, 0), pages - 1)
+    start = page * CLEANER_PAGE_SIZE
+    toggles = [
+        Btn(f'{"✅" if item["id"] in selected else "⬜"} {start + offset + 1}', callback_data=_igc("t", start + offset))
+        for offset, item in enumerate(candidates[start : start + CLEANER_PAGE_SIZE])
+    ]
+    rows = [toggles[i : i + 4] for i in range(0, len(toggles), 4)]
+    if pages > 1:
+        rows.append(
+            [
+                Btn("◀️ السابق", callback_data=_igc("pg", (page - 1) % pages)),
+                Btn(f"{page + 1}/{pages}", callback_data=_igc("pg", page)),
+                Btn("التالي ▶️", callback_data=_igc("pg", (page + 1) % pages)),
+            ]
+        )
+    rows.append(
+        [
+            Btn("☑️ تحديد الكل", callback_data=_igc("all", page)),
+            Btn("⬜ إلغاء الكل", callback_data=_igc("none", page)),
+        ]
+    )
+    if mode == "remove" and deep:
+        rows.append([Btn(f"🔬 فحص أدق لأعلى {deep} حساب", callback_data=_igc("deep"))])
+    rows.append([Btn(f"▶️ متابعة — {CLEANER_MODES[mode]['verb']} {len(selected):,} حساب", callback_data=_igc("confirm"))])
+    rows.append([Btn("🧹 رجوع للتصفية", callback_data=_igc("home"))])
+    return InlineKeyboardMarkup(rows)
+
+
+def cleaner_limits_lines(
+    *, delay: tuple[float, float], burst: tuple[int, int], pause: tuple[float, float], hourly: int, daily: int
+) -> list[str]:
+    return [
+        f"• تأخير عشوائي <b>{delay[0]:g}–{delay[1]:g}</b> ثانية بين كل عمليتين.",
+        f"• استراحة <b>{pause[0] / 60:g}–{pause[1] / 60:g}</b> دقائق بعد كل <b>{burst[0]}–{burst[1]}</b> عملية.",
+        f"• حد أقصى <b>{hourly}</b> عملية في الساعة و<b>{daily}</b> عملية كل 24 ساعة.",
+        "• توقف فوري عند أي تحذير من Instagram، ثم تهدئة إجبارية 24 ساعة.",
+    ]
+
+
+def cleaner_limits_text(**limits: object) -> str:
+    return "\n".join(
+        [
+            "🛡️ <b>حدود الحماية</b>",
+            "",
+            "• طلب واحد فقط في كل لحظة — لا طلبات متزامنة.",
+            *cleaner_limits_lines(**limits),
+            "• ما يزيد عن الحد اليومي يُستكمل تلقائياً في الأيام التالية.",
+            "• أول عمليتين يُتأكد منهما فعلياً من القائمة قبل المتابعة.",
+            "• إذا أُعيد تشغيل البوت تُستأنف العملية من حيث توقفت.",
+            "",
+            "🔧 لتعديل الحدود: القيم <code>IG_CLEAN_*</code> في <code>config.py</code> (تخفيضها يزيد الأمان).",
+            "",
+            CLEANER_RISK_NOTE,
+        ]
+    )
+
+
+def cleaner_confirm_text(mode: str, count: int, eta: str, **limits: object) -> str:
+    verb = CLEANER_MODES[mode]["verb"]
+    extra = "\n↩️ الحذف لا يُبلَّغ به صاحب الحساب، لكنه لا يُتراجع عنه إلا إذا تابعك من جديد." if mode == "remove" else ""
+    return "\n".join(
+        [
+            "⚠️ <b>تأكيد التنفيذ</b>",
+            "",
+            f"سيتم <b>{verb} {count:,} حساب</b> تلقائياً.{extra}",
+            f"⏱️ المدة التقريبية: <b>{eta}</b> — ويمكنك الإيقاف في أي لحظة.",
+            "",
+            "🛡️ <b>الحماية أثناء التنفيذ:</b>",
+            *cleaner_limits_lines(**limits),
+            "",
+            CLEANER_RISK_NOTE,
+        ]
+    )
+
+
+def cleaner_confirm_keyboard(unselected: int) -> InlineKeyboardMarkup:
+    rows = [[Btn("✅ ابدأ التنفيذ", callback_data=_igc("go"))]]
+    if unselected:
+        rows.append([Btn(f"⭐ استثناء غير المحدَّدين دائماً ({unselected:,})", callback_data=_igc("wl"))])
+    rows.append([Btn("🔙 رجوع للقائمة", callback_data=_igc("pg", 0))])
+    return InlineKeyboardMarkup(rows)
+
+
+def cleaner_job_text(job: dict, wait: str = "", cooldown: str = "") -> str:
+    """حالة عملية التصفية. wait = المدة الباقية من الاستراحة الحالية كنص (إن وُجدت)."""
+    meta = CLEANER_MODES[job["mode"]]
+    title = {
+        "running": f"⚙️ <b>{meta['running']}...</b>",
+        "done": "✅ <b>اكتملت التصفية</b>",
+        "stopped": "⏹ <b>أُوقفت العملية</b>",
+        "blocked": "⛔ <b>توقفت العملية — Instagram طلب التهدئة</b>",
+        "session": "🔐 <b>توقفت العملية — مشكلة في الجلسة</b>",
+        "failed": "⚠️ <b>توقفت العملية — أخطاء متتالية</b>",
+    }[job["status"]]
+    lines = [
+        title,
+        "",
+        f"✅ تم {meta['verb']}: <b>{job['done']:,}</b> / <b>{job['total']:,}</b>",
+    ]
+    if job["failed"]:
+        lines.append(f"❌ لم تتأكد: <b>{len(job['failed'])}</b>")
+    remaining = len(job["queue"])
+    if remaining and job["status"] != "running":
+        lines.append(f"⏭️ لم يُنفَّذ: <b>{remaining:,}</b>")
+    if job["last"]:
+        lines.append(f"🕒 آخر حساب: @{job['last']}")
+    if job["status"] == "running" and wait:
+        reason = "بلغت الحد المسموح" if job["wait_reason"] == "quota" else "استراحة حماية"
+        lines += ["", f"⏸️ {reason} — الاستئناف تلقائياً بعد <b>{wait}</b>."]
+    if job["error"] and job["status"] != "done":
+        lines += ["", f"<i>{job['error']}</i>"]
+    if cooldown and job["status"] == "blocked":
+        lines += ["", f"⛔ لن يبدأ أي تنفيذ جديد قبل انتهاء فترة التهدئة: <b>{cooldown}</b>."]
+    return "\n".join(lines)
+
+
+def cleaner_job_keyboard(active: bool) -> InlineKeyboardMarkup:
+    if active:
+        return InlineKeyboardMarkup(
+            [
+                [Btn("🔄 تحديث", callback_data=_igc("status")), Btn("⏹ إيقاف", callback_data=_igc("stop"))],
+                [Btn("🧹 رجوع للتصفية", callback_data=_igc("home"))],
+            ]
+        )
+    return cleaner_back_keyboard()
