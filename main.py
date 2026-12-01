@@ -36,6 +36,7 @@ from telegram import (
     InputMediaVideo,
     LinkPreviewOptions,
     Message,
+    ReplyParameters,
     Update,
 )
 from telegram.constants import ChatAction, ParseMode
@@ -54,6 +55,7 @@ from telegram.ext import (
 from telegram.warnings import PTBUserWarning
 
 import config
+import ig_cleaner as igc
 import keyboards as kb
 import media_tools as media
 import osint_tools as tools
@@ -145,6 +147,11 @@ def _first_name(update: Update) -> str:
 
 def _is_admin(update: Update) -> bool:
     return bool(update.effective_user and update.effective_user.id in config.ADMIN_IDS)
+
+
+def _is_owner(update: Update) -> bool:
+    """المالك وحده (وليس بقية المشرفين) يتحكم بتصفية حسابه على Instagram."""
+    return bool(update.effective_user and update.effective_user.id == config.OWNER_ID)
 
 
 def _search_provider() -> str | None:
@@ -252,7 +259,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("category", None)
     await _clear_prompt_keyboard(context, update.effective_chat.id)
     await update.effective_message.reply_text(
-        _welcome(update), reply_markup=kb.main_menu_keyboard()
+        _welcome(update), reply_markup=kb.main_menu_keyboard(_is_owner(update))
     )
     return ConversationHandler.END
 
@@ -265,7 +272,7 @@ async def back_to_main(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     edit = update.callback_query.data == kb.CB_BACK
     if not edit:
         await _clear_prompt_keyboard(context, update.effective_chat.id)
-    await _show(update, context, _welcome(update), kb.main_menu_keyboard(), edit=edit)
+    await _show(update, context, _welcome(update), kb.main_menu_keyboard(_is_owner(update)), edit=edit)
     return ConversationHandler.END
 
 
@@ -324,7 +331,7 @@ async def receive_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     message = update.effective_message
     category = context.user_data.get("category")
     if category not in kb.CATEGORIES:
-        await message.reply_text(kb.CHOOSE_FIRST_TEXT, reply_markup=kb.main_menu_keyboard())
+        await message.reply_text(kb.CHOOSE_FIRST_TEXT, reply_markup=kb.main_menu_keyboard(_is_owner(update)))
         return ConversationHandler.END
     # رابط مقطع من TikTok/Instagram/X في أي قسم ← نحمّله مباشرة (هذا غالباً ما يريده المستخدم)
     if category != "media" and media.is_media_post_url(message.text or ""):
@@ -436,7 +443,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """/cancel — إلغاء العملية الحالية."""
     context.user_data.pop("category", None)
     await _clear_prompt_keyboard(context, update.effective_chat.id)
-    await update.effective_message.reply_text(kb.CANCELLED_TEXT, reply_markup=kb.main_menu_keyboard())
+    await update.effective_message.reply_text(kb.CANCELLED_TEXT, reply_markup=kb.main_menu_keyboard(_is_owner(update)))
     return ConversationHandler.END
 
 
@@ -457,7 +464,7 @@ async def fallback_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         category = "media" if media.is_media_post_url(text) else "accounts"
         await _run_category(update, context, category, text)
         return
-    await update.effective_message.reply_text(kb.CHOOSE_FIRST_TEXT, reply_markup=kb.main_menu_keyboard())
+    await update.effective_message.reply_text(kb.CHOOSE_FIRST_TEXT, reply_markup=kb.main_menu_keyboard(_is_owner(update)))
 
 
 # ═══════════════════════════════════════════════════════════
@@ -872,6 +879,532 @@ ACTION_HANDLERS: dict[str, ActionHandler] = {
 
 
 # ═══════════════════════════════════════════════════════════
+# 🧹 تصفية متابعي Instagram — للمالك فقط
+# ═══════════════════════════════════════════════════════════
+# المنطق كله في ig_cleaner.py؛ هنا الشاشات والأزرار فقط. المهام الطويلة (الفحص والتنفيذ)
+# تعمل بـ asyncio.create_task وليس application.create_task: الثانية ينتظرها البوت عند
+# الإيقاف، وعملية التصفية قد تمتد لساعات — لذلك نلغيها نحن في post_stop وتُستأنف لاحقاً.
+
+IG_LIMITS = igc.Limits.from_config()
+SCAN_CACHE_SECONDS = 1800.0  # نتيجة الفحص تبقى صالحة 30 دقيقة (للتبديل بين الوضعين بلا فحص جديد)
+
+Screen = tuple[str, InlineKeyboardMarkup]
+
+
+class CleanerUI:
+    """حالة واجهة التصفية في الذاكرة (مستخدم واحد: المالك). ما يجب أن يبقى بعد إعادة التشغيل في bot_data."""
+
+    def __init__(self) -> None:
+        self.client: igc.InstagramClient | None = None
+        self.scan: dict | None = None  # نتيجة آخر فحص: القائمتان ووقت الفحص
+        self.mode: str | None = None
+        self.candidates: list[dict] = []
+        self.selected: set[str] = set()
+        self.note: str = ""
+        self.summary: str = ""  # ما قرأه الفحص (عدد المتابَعين والمتابِعين)
+        self.task: asyncio.Task | None = None  # فحص أو فحص أدق جارٍ
+        self.job_task: asyncio.Task | None = None  # حلقة التنفيذ
+
+    def clear_list(self) -> None:
+        self.mode, self.candidates, self.selected, self.note, self.summary = None, [], set(), "", ""
+
+
+CLEANER = CleanerUI()
+
+
+def _cleaner_client() -> igc.InstagramClient:
+    if CLEANER.client is None:
+        CLEANER.client = igc.InstagramClient(config.IG_CLEAN_SESSIONID)
+    return CLEANER.client
+
+
+def _cleaner_duration(seconds: float) -> str:
+    return "أقل من دقيقة" if seconds < 60 else _format_duration(seconds + 59)
+
+
+def _cleaner_limits() -> dict[str, Any]:
+    return {
+        "delay": IG_LIMITS.action_delay,
+        "burst": IG_LIMITS.burst_size,
+        "pause": IG_LIMITS.burst_pause,
+        "hourly": IG_LIMITS.hourly_cap,
+        "daily": IG_LIMITS.daily_cap,
+    }
+
+
+def _cleaner_cooldown(state: dict) -> str:
+    """المدة الباقية من فترة التهدئة الإجبارية كنص، أو نص فارغ إن لم تكن هناك تهدئة."""
+    remaining = state["blocked_until"] - time.time()
+    return _cleaner_duration(remaining) if remaining > 0 else ""
+
+
+def _cleaner_job_active(state: dict) -> bool:
+    job = state["job"]
+    return bool(job and job["status"] == igc.STATUS_RUNNING)
+
+
+def _cleaner_busy(state: dict) -> str | None:
+    """سبب منع بدء فحص أو تنفيذ جديد الآن (تهدئة، عملية جارية، فحص جارٍ) — أو None."""
+    cooldown = _cleaner_cooldown(state)
+    if cooldown:
+        return kb.cleaner_cooldown_alert(cooldown)
+    if _cleaner_job_active(state):
+        return kb.CLEANER_JOB_BUSY_TEXT
+    if CLEANER.task is not None:
+        return kb.CLEANER_SCAN_BUSY_TEXT
+    return None
+
+
+async def _cleaner_edit(app: Application, chat_id: int, message_id: int, text: str, markup: InlineKeyboardMarkup) -> int:
+    """تعديل رسالة من مهمة خلفية دون أن يوقف أي خطأ في تيليجرام المهمة. تُرجع معرّف الرسالة الحالية."""
+    try:
+        await app.bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=markup)
+    except BadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            # الرسالة حُذفت أو لم تعد قابلة للتعديل ← نرسل واحدة جديدة
+            try:
+                return (await app.bot.send_message(chat_id, text, reply_markup=markup)).message_id
+            except TelegramError:
+                pass
+    except TelegramError as exc:
+        logger.debug("تعذّر تحديث رسالة التصفية: %s", exc.__class__.__name__)
+    return message_id
+
+
+def _cleaner_home_screen(state: dict) -> Screen:
+    if not config.IG_CLEAN_SESSIONID:
+        return kb.cleaner_setup_text(), InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data=kb.CB_BACK)]])
+    now = time.time()
+    igc.prune_log(state["log"], now)
+    hour_used, day_used = igc.quota_used(state["log"], now)
+    job = state["job"]
+    text = kb.cleaner_home_text(
+        hour_used=hour_used,
+        hour_cap=IG_LIMITS.hourly_cap,
+        day_used=day_used,
+        day_cap=IG_LIMITS.daily_cap,
+        whitelist=len(state["whitelist"]),
+        job_line=kb.cleaner_job_summary(job) if job else "",
+        cooldown=_cleaner_cooldown(state),
+        reason=state["blocked_reason"],
+    )
+    return text, kb.cleaner_home_keyboard(has_job=bool(job), whitelist=len(state["whitelist"]))
+
+
+def _cleaner_list_screen(page: int) -> Screen:
+    deep = 0
+    if CLEANER.mode == igc.MODE_REMOVE:
+        deep = min(IG_LIMITS.deep_limit, sum(1 for item in CLEANER.candidates if "counts" not in item))
+    return (
+        kb.cleaner_list_text(CLEANER.mode, CLEANER.candidates, CLEANER.selected, page, CLEANER.note, CLEANER.summary),
+        kb.cleaner_list_keyboard(CLEANER.mode, CLEANER.candidates, CLEANER.selected, page, deep=deep),
+    )
+
+
+def _cleaner_job_screen(state: dict) -> Screen:
+    job = state["job"]
+    wait = ""
+    if job["wait_until"]:
+        wait = _cleaner_duration(max(job["wait_until"] - time.time(), 0))
+    text = kb.cleaner_job_text(job, wait=wait, cooldown=_cleaner_cooldown(state))
+    return text, kb.cleaner_job_keyboard(job["status"] == igc.STATUS_RUNNING)
+
+
+def _cleaner_build(mode: str, state: dict) -> None:
+    """بناء قائمة المرشّحين والتحديد المبدئي من نتيجة الفحص."""
+    scan = CLEANER.scan
+    CLEANER.clear_list()
+    CLEANER.mode = mode
+    followers, following, whitelist = scan["followers"], scan["following"], state["whitelist"]
+    CLEANER.summary = kb.cleaner_scan_summary(len(following), len(followers))
+    if mode == igc.MODE_UNFOLLOW:
+        if not scan["followers_complete"]:
+            # قائمة متابعين ناقصة ← سنظن خطأً أن بعض من يتابعونك لا يتابعونك
+            CLEANER.note = kb.CLEANER_INCOMPLETE_UNFOLLOW_TEXT
+            return
+        CLEANER.candidates = igc.unfollow_candidates(followers, following, whitelist)
+        if not followers and following:
+            # Instagram يردّ أحياناً بقائمة فارغة «ناجحة» — عندها سيبدو كل من تتابعهم غير متابعين لك
+            CLEANER.note = kb.CLEANER_EMPTY_FOLLOWERS_TEXT
+            return
+    else:
+        if not scan["following_complete"]:
+            CLEANER.note = kb.CLEANER_INCOMPLETE_FOLLOWING_TEXT
+            return
+        CLEANER.candidates = igc.fake_candidates(followers, following, whitelist)
+        if not scan["followers_complete"]:
+            CLEANER.note = kb.CLEANER_INCOMPLETE_REMOVE_TEXT
+    CLEANER.selected = igc.default_selection(mode, CLEANER.candidates)
+
+
+# ── المهام الخلفية ───────────────────────────────────────────
+
+
+async def _cleaner_fail(app: Application, chat_id: int, message_id: int, error: Exception) -> None:
+    """عرض خطأ الفحص وتسجيل فترة التهدئة إن كان Instagram هو من طلب التوقف."""
+    state = igc.get_state(app.bot_data)
+    if isinstance(error, igc.CleanerError):
+        igc.register_block(state, error, IG_LIMITS, time.time())
+        text = kb.cleaner_error_text(str(error), _cleaner_cooldown(state))
+    else:
+        logger.error("⚠️ خطأ غير متوقع في تصفية Instagram", exc_info=error)
+        text = kb.cleaner_error_text(kb.CLEANER_UNEXPECTED_TEXT)
+    await _cleaner_edit(app, chat_id, message_id, text, kb.cleaner_back_keyboard())
+
+
+async def _cleaner_scan_task(app: Application, chat_id: int, message_id: int, mode: str) -> None:
+    """قراءة قائمتي المتابَعين والمتابِعين ثم عرض المرشّحين في نفس الرسالة."""
+    counts = {"following": 0, "followers": 0}
+    last_edit = 0.0
+
+    async def progress(kind: str, count: int) -> None:
+        nonlocal last_edit
+        counts[kind] = count
+        if time.monotonic() - last_edit >= 4:
+            last_edit = time.monotonic()
+            await _cleaner_edit(app, chat_id, message_id, kb.cleaner_scan_text(**counts), kb.cleaner_cancel_keyboard())
+
+    try:
+        await progress("following", 0)
+        client = _cleaner_client()
+        following, following_ok = await client.fetch_list("following", IG_LIMITS, on_progress=progress)
+        followers, followers_ok = await client.fetch_list("followers", IG_LIMITS, on_progress=progress)
+        CLEANER.scan = {
+            "ts": time.time(),
+            "following": following,
+            "followers": followers,
+            "following_complete": following_ok,
+            "followers_complete": followers_ok,
+        }
+        _cleaner_build(mode, igc.get_state(app.bot_data))
+        await _cleaner_edit(app, chat_id, message_id, *_cleaner_list_screen(0))
+    except Exception as exc:  # noqa: BLE001 — أي خطأ يُعرض للمالك بدل أن يختفي داخل المهمة
+        await _cleaner_fail(app, chat_id, message_id, exc)
+    finally:
+        if CLEANER.task is asyncio.current_task():
+            CLEANER.task = None
+
+
+async def _cleaner_deep_task(app: Application, chat_id: int, message_id: int) -> None:
+    """الفحص الأدق لأعلى المشتبه بهم ثم إعادة ترتيب القائمة وتحديدها حسب الدرجات الجديدة."""
+
+    async def progress(done: int, total: int) -> None:
+        await _cleaner_edit(app, chat_id, message_id, kb.cleaner_deep_text(done, total), kb.cleaner_cancel_keyboard())
+
+    try:
+        await progress(0, min(IG_LIMITS.deep_limit, len(CLEANER.candidates)))
+        client = _cleaner_client()
+        await client.ensure_started()
+        try:
+            await igc.deep_check(client, CLEANER.candidates, IG_LIMITS, on_progress=progress)
+        finally:
+            # حتى لو توقف الفحص في منتصفه نستفيد مما جُلب: الحسابات المفحوصة تُحدَّد حسب درجتها الجديدة
+            for item in CLEANER.candidates:
+                if "counts" in item:
+                    (CLEANER.selected.add if item["score"] >= igc.PRESELECT_SCORE else CLEANER.selected.discard)(item["id"])
+            CLEANER.candidates = [item for item in CLEANER.candidates if item["score"] >= igc.LIST_SCORE]
+            CLEANER.candidates.sort(key=lambda item: -item["score"])
+            CLEANER.selected &= {item["id"] for item in CLEANER.candidates}
+        await _cleaner_edit(app, chat_id, message_id, *_cleaner_list_screen(0))
+    except Exception as exc:  # noqa: BLE001
+        await _cleaner_fail(app, chat_id, message_id, exc)
+    finally:
+        if CLEANER.task is asyncio.current_task():
+            CLEANER.task = None
+
+
+def _cleaner_start_job(app: Application, *, warmup: bool = False) -> None:
+    CLEANER.job_task = asyncio.create_task(_cleaner_job_task(app, warmup))
+
+
+async def _cleaner_job_task(app: Application, warmup: bool) -> None:
+    """تشغيل حلقة التنفيذ وتحديث رسالة الحالة بعد كل عملية."""
+    state = igc.get_state(app.bot_data)
+    job = state["job"]
+
+    async def notify(job: dict) -> None:
+        # message_id = None ← المالك غادر شاشة الحالة، فلا نعدّل رسالة صارت تعرض شيئاً آخر
+        if job["message_id"] is not None:
+            job["message_id"] = await _cleaner_edit(app, job["chat_id"], job["message_id"], *_cleaner_job_screen(state))
+
+    try:
+        try:
+            await igc.run_job(state, _cleaner_client(), IG_LIMITS, notify=notify, warmup=warmup)
+        except igc.CleanerError as exc:  # تعذّر إنشاء العميل (صيغة الجلسة)
+            job["status"], job["error"] = igc.STATUS_SESSION, str(exc)
+            await notify(job)
+        except Exception:  # noqa: BLE001
+            logger.exception("⚠️ خطأ غير متوقع في تنفيذ تصفية Instagram")
+            job["status"], job["error"] = igc.STATUS_FAILED, kb.CLEANER_UNEXPECTED_TEXT
+            await notify(job)
+        # تنبيه برسالة جديدة: العملية قد تمتد لساعات والمالك غالباً ليس أمام المحادثة
+        try:
+            if job["message_id"] is not None:
+                await app.bot.send_message(
+                    job["chat_id"],
+                    kb.CLEANER_DONE_PING_TEXT,
+                    reply_parameters=ReplyParameters(job["message_id"], allow_sending_without_reply=True),
+                )
+            else:
+                text, markup = _cleaner_job_screen(state)
+                job["message_id"] = (await app.bot.send_message(job["chat_id"], text, reply_markup=markup)).message_id
+        except TelegramError:
+            pass
+    finally:
+        if CLEANER.job_task is asyncio.current_task():
+            CLEANER.job_task = None
+
+
+async def _cleaner_cancel_tasks() -> None:
+    """إلغاء المهام الخلفية عند إيقاف البوت — حالة التنفيذ محفوظة وتُستأنف في التشغيل التالي."""
+    tasks = [task for task in (CLEANER.task, CLEANER.job_task) if task is not None and not task.done()]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+# ── الأزرار ──────────────────────────────────────────────────
+
+CleanerHandler = Callable[[Update, ContextTypes.DEFAULT_TYPE, str], Awaitable[None]]
+
+
+async def cleaner_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/clean — فتح شاشة تصفية المتابعين (للمالك فقط)."""
+    if not _is_owner(update):
+        await update.effective_message.reply_text(kb.ADMIN_ONLY_TEXT)
+        return
+    text, markup = _cleaner_home_screen(igc.get_state(context.bot_data))
+    await update.effective_message.reply_text(text, reply_markup=markup)
+
+
+async def cleaner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """كل أزرار التصفية (igc:<إجراء>[:<قيمة>]) — للمالك فقط."""
+    if not _is_owner(update):
+        await _answer(update, kb.ADMIN_ONLY_TEXT, alert=True)
+        return
+    _, action, *rest = update.callback_query.data.split(":")
+    handler = CLEANER_HANDLERS.get(action)
+    if handler is None:
+        await _answer(update)
+        return
+    # الرسالة التي كانت تعرض حالة التنفيذ ستعرض الآن شاشة أخرى ← نوقف تحديثها التلقائي
+    job = igc.get_state(context.bot_data)["job"]
+    message = update.callback_query.message
+    if job and message and job["message_id"] == message.message_id and action not in ("status", "stop"):
+        job["message_id"] = None
+    await handler(update, context, rest[0] if rest else "")
+
+
+async def _cleaner_home(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    await _answer(update)
+    await _show(update, context, *_cleaner_home_screen(igc.get_state(context.bot_data)))
+
+
+async def _cleaner_limits_info(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    await _answer(update)
+    await _show(update, context, kb.cleaner_limits_text(**_cleaner_limits()), kb.cleaner_back_keyboard())
+
+
+async def _cleaner_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, mode: str) -> None:
+    """بدء الفحص (أو استخدام نتيجة فحص حديث) ثم عرض قائمة المرشّحين."""
+    state = igc.get_state(context.bot_data)
+    message = update.callback_query.message
+    problem = _cleaner_busy(state)
+    if mode not in igc.MODES or not config.IG_CLEAN_SESSIONID or not isinstance(message, Message):
+        await _answer(update)
+        return
+    if problem:
+        await _answer(update, problem, alert=True)
+        return
+    scan = CLEANER.scan
+    if scan and time.time() - scan["ts"] < SCAN_CACHE_SECONDS:
+        await _answer(update)
+        _cleaner_build(mode, state)
+        await _show(update, context, *_cleaner_list_screen(0))
+        return
+    # تُنشأ المهمة قبل أي await حتى لا تبدأ ضغطتان متتاليتان فحصين معاً
+    CLEANER.task = asyncio.create_task(_cleaner_scan_task(context.application, message.chat_id, message.message_id, mode))
+    await _answer(update)
+
+
+async def _cleaner_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    """إلغاء الفحص الجاري."""
+    task = CLEANER.task
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    await _answer(update)
+    await _show(update, context, kb.CLEANER_CANCELLED_TEXT, kb.cleaner_back_keyboard())
+
+
+async def _cleaner_require_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """القائمة تعيش في الذاكرة فقط — إن لم تعد موجودة نعرض للمالك ما يناسب الحالة الآن."""
+    if CLEANER.mode is not None and CLEANER.task is None:
+        return True
+    state = igc.get_state(context.bot_data)
+    if CLEANER.task is not None:
+        await _answer(update, kb.CLEANER_SCAN_BUSY_TEXT, alert=True)
+    elif _cleaner_job_active(state):
+        # ضغطة مكررة على «ابدأ التنفيذ» أو زر من قائمة قديمة أثناء التنفيذ ← نعرض حالة العملية
+        await _cleaner_status(update, context, "")
+    else:
+        # أُعيد تشغيل البوت أو انتهى التنفيذ ← لا بد من فحص جديد
+        await _answer(update, kb.CLEANER_EXPIRED_TEXT, alert=True)
+        await _show(update, context, *_cleaner_home_screen(state))
+    return False
+
+
+async def _cleaner_page(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    if await _cleaner_require_list(update, context):
+        await _answer(update)
+        await _show(update, context, *_cleaner_list_screen(int(value) if value.isdigit() else 0))
+
+
+async def _cleaner_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    """تحديد أو إلغاء تحديد حساب واحد."""
+    if not await _cleaner_require_list(update, context):
+        return
+    index = int(value) if value.isdigit() else -1
+    if not 0 <= index < len(CLEANER.candidates):
+        await _answer(update)
+        return
+    CLEANER.selected ^= {CLEANER.candidates[index]["id"]}
+    await _answer(update)
+    await _show(update, context, *_cleaner_list_screen(index // kb.CLEANER_PAGE_SIZE))
+
+
+async def _cleaner_select_all(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    if await _cleaner_require_list(update, context):
+        CLEANER.selected = {item["id"] for item in CLEANER.candidates}
+        await _cleaner_page(update, context, value)
+
+
+async def _cleaner_select_none(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    if await _cleaner_require_list(update, context):
+        CLEANER.selected = set()
+        await _cleaner_page(update, context, value)
+
+
+async def _cleaner_deep(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    """بدء الفحص الأدق (وضع المتابعين الوهميين فقط)."""
+    if not await _cleaner_require_list(update, context):
+        return
+    message = update.callback_query.message
+    problem = _cleaner_busy(igc.get_state(context.bot_data))
+    if CLEANER.mode != igc.MODE_REMOVE or not isinstance(message, Message):
+        await _answer(update)
+        return
+    if problem:
+        await _answer(update, problem, alert=True)
+        return
+    CLEANER.task = asyncio.create_task(_cleaner_deep_task(context.application, message.chat_id, message.message_id))
+    await _answer(update)
+
+
+async def _cleaner_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    """شاشة التأكيد قبل التنفيذ."""
+    if not await _cleaner_require_list(update, context):
+        return
+    count = len(CLEANER.selected)
+    if not count:
+        await _answer(update, kb.CLEANER_NOTHING_SELECTED_TEXT, alert=True)
+        return
+    await _answer(update)
+    eta = _cleaner_duration(igc.estimate_seconds(count, IG_LIMITS))
+    await _show(
+        update,
+        context,
+        kb.cleaner_confirm_text(CLEANER.mode, count, eta, **_cleaner_limits()),
+        kb.cleaner_confirm_keyboard(len(CLEANER.candidates) - count),
+    )
+
+
+async def _cleaner_whitelist(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    """⭐ حفظ غير المحدَّدين كاستثناء دائم — لا يظهرون في أي فحص قادم."""
+    if not await _cleaner_require_list(update, context):
+        return
+    state = igc.get_state(context.bot_data)
+    skipped = {item["id"] for item in CLEANER.candidates} - CLEANER.selected
+    state["whitelist"] |= skipped
+    CLEANER.candidates = [item for item in CLEANER.candidates if item["id"] in CLEANER.selected]
+    await _answer(update, f"⭐ تم استثناء {len(skipped):,} حساب دائماً.", alert=True)
+    await _cleaner_confirm(update, context, value)
+
+
+async def _cleaner_whitelist_clear(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    state = igc.get_state(context.bot_data)
+    state["whitelist"] = set()
+    await _answer(update, "🗑 تم مسح الاستثناءات.")
+    await _show(update, context, *_cleaner_home_screen(state))
+
+
+async def _cleaner_go(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    """✅ بدء التنفيذ على الحسابات المحدَّدة."""
+    if not await _cleaner_require_list(update, context):
+        return
+    state = igc.get_state(context.bot_data)
+    problem = _cleaner_busy(state)
+    targets = [item for item in CLEANER.candidates if item["id"] in CLEANER.selected]
+    if problem or not targets:
+        await _answer(update, problem or kb.CLEANER_NOTHING_SELECTED_TEXT, alert=True)
+        return
+    # تُحفظ العملية قبل أي await حتى لا تبدأ ضغطتان متتاليتان عمليتين معاً
+    job = state["job"] = igc.new_job(CLEANER.mode, targets, update.effective_chat.id, time.time())
+    CLEANER.clear_list()
+    CLEANER.scan = None  # القوائم ستتغير بالتنفيذ ← الفحص القادم يقرؤها من جديد
+    await _answer(update)
+    message = await _show(update, context, *_cleaner_job_screen(state))
+    job["message_id"] = message.message_id
+    _cleaner_start_job(context.application)
+
+
+async def _cleaner_status(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    """📊 عرض حالة العملية — وتصبح هذه الرسالة هي التي تُحدَّث تلقائياً."""
+    state = igc.get_state(context.bot_data)
+    job = state["job"]
+    await _answer(update)
+    if not job:
+        await _show(update, context, *_cleaner_home_screen(state))
+        return
+    message = await _show(update, context, *_cleaner_job_screen(state))
+    job["message_id"] = message.message_id
+
+
+async def _cleaner_stop(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    """⏹ إيقاف العملية الجارية فوراً."""
+    state = igc.get_state(context.bot_data)
+    job = state["job"]
+    if job and job["status"] == igc.STATUS_RUNNING:
+        job["status"] = igc.STATUS_STOPPED
+        job["wait_until"] = job["wait_reason"] = None
+        task = CLEANER.job_task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    await _answer(update, "⏹ تم الإيقاف.")
+    await _cleaner_status(update, context, value)
+
+
+CLEANER_HANDLERS: dict[str, CleanerHandler] = {
+    "home": _cleaner_home,
+    "limits": _cleaner_limits_info,
+    "scan": _cleaner_scan,
+    "cancel": _cleaner_cancel,
+    "pg": _cleaner_page,
+    "t": _cleaner_toggle,
+    "all": _cleaner_select_all,
+    "none": _cleaner_select_none,
+    "deep": _cleaner_deep,
+    "confirm": _cleaner_confirm,
+    "wl": _cleaner_whitelist,
+    "wlclear": _cleaner_whitelist_clear,
+    "go": _cleaner_go,
+    "status": _cleaner_status,
+    "stop": _cleaner_stop,
+}
+
+
+# ═══════════════════════════════════════════════════════════
 # 👑 أوامر المالك
 # ═══════════════════════════════════════════════════════════
 
@@ -1006,18 +1539,34 @@ async def post_init(application: Application) -> None:
         await application.bot.set_my_commands(commands)
     except TelegramError as exc:
         logger.warning("تعذّر تسجيل قائمة الأوامر: %s", exc)
+    owner_commands = admin_commands + [BotCommand("clean", "🧹 تصفية متابعي Instagram")]
     for admin_id in config.ADMIN_IDS:
         try:
-            await application.bot.set_my_commands(admin_commands, scope=BotCommandScopeChat(admin_id))
+            await application.bot.set_my_commands(
+                owner_commands if admin_id == config.OWNER_ID else admin_commands, scope=BotCommandScopeChat(admin_id)
+            )
         except TelegramError:
             # يحدث إذا لم يبدأ المالك محادثة مع البوت بعد — غير مهم
             pass
+
+    # 🧹 استئناف عملية التصفية التي قطعها إيقاف البوت (التشغيل الدوري على GitHub)
+    if _cleaner_job_active(igc.get_state(application.bot_data)) and config.IG_CLEAN_SESSIONID:
+        _cleaner_start_job(application, warmup=True)
+        logger.info("🧹 استُؤنفت عملية تصفية Instagram.")
     logger.info("✅ البوت يعمل الآن: @%s", application.bot.username)
 
 
+async def post_stop(application: Application) -> None:
+    """يُنفَّذ بعد توقف استقبال الرسائل وقبل الحفظ الأخير للبيانات: إيقاف مهام التصفية الخلفية."""
+    await _cleaner_cancel_tasks()
+
+
 async def post_shutdown(application: Application) -> None:
-    """إغلاق عميل HTTP عند إيقاف البوت."""
+    """إغلاق عملاء HTTP عند إيقاف البوت."""
     await tools.close_client()
+    if CLEANER.client is not None:
+        await CLEANER.client.close()
+        CLEANER.client = None
     logger.info("👋 تم إيقاف البوت.")
 
 
@@ -1036,6 +1585,7 @@ def build_application() -> Application:
         .defaults(defaults)
         .concurrent_updates(True)  # خدمة عدة مستخدمين في نفس الوقت
         .post_init(post_init)
+        .post_stop(post_stop)
         .post_shutdown(post_shutdown)
         .build()
     )
@@ -1075,6 +1625,8 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("cancel", cancel))
     application.add_handler(CommandHandler("stats", stats_command))
     application.add_handler(CommandHandler("broadcast", broadcast_command))
+    application.add_handler(CommandHandler("clean", cleaner_command))
+    application.add_handler(CallbackQueryHandler(cleaner_callback, pattern=rf"^{kb.CB_CLEANER}:\w+(?::\w+)?$"))
     application.add_handler(CallbackQueryHandler(back_to_main, pattern=back_pattern))
     application.add_handler(CallbackQueryHandler(show_guide, pattern=guide_pattern))
     application.add_handler(CallbackQueryHandler(show_adv_menu, pattern=adv_pattern))
