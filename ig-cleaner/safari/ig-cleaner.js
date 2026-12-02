@@ -23,6 +23,8 @@
 
   // ═══════════════ الثوابت ═══════════════
 
+  // رقم البناء يظهر أسفل الأداة وفي رسائل الخطأ — ليُعرف من لقطة الشاشة أي نسخة تعمل
+  const VERSION = 3;
   const APP_ID = "936619743392459";
   const ASBD_ID = "359341";
   // مسارات غير موثّقة وقد يغيّرها Instagram — إن توقفت العمليات بخطأ «نقطة الاتصال تغيّرت» فحدّثها هنا
@@ -231,6 +233,76 @@
     return data;
   }
 
+  const describe = (error) => (error && error.name ? error.name + ": " : "") + (error && error.message ? error.message : String(error));
+
+  async function viaFetch(url, init) {
+    const response = await fetch(url, init);
+    const text = await response.text();
+    return { status: response.status, text, url: response.url || url, redirected: response.redirected, claim: response.headers.get("x-ig-set-www-claim") };
+  }
+
+  function viaXhr(url, init) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(init.method || "GET", url);
+      for (const [name, value] of Object.entries(init.headers || {})) xhr.setRequestHeader(name, value);
+      xhr.timeout = 30000;
+      xhr.onload = () => {
+        const finalUrl = xhr.responseURL || url;
+        resolve({ status: xhr.status, text: xhr.responseText, url: finalUrl, redirected: finalUrl.split("#")[0] !== url, claim: xhr.getResponseHeader("x-ig-set-www-claim") });
+      };
+      xhr.onerror = () => reject(new Error("XHR error"));
+      xhr.ontimeout = () => reject(new Error("XHR timeout"));
+      xhr.send(init.body || null);
+    });
+  }
+
+  // بعض سياقات التشغيل على iOS ترفض fetch — عندها نجرّب XMLHttpRequest ونبقى عليه إن نجح
+  let useXhr = false;
+
+  async function transport(url, init) {
+    if (!useXhr) {
+      let fetchError;
+      try {
+        return await viaFetch(url, init);
+      } catch (error) {
+        fetchError = error;
+      }
+      // طلب تعديل فشل لا يُعاد إرساله بطريقة أخرى: قد يكون وصل فعلاً
+      if (init.method === "POST") throw new NetworkError("تعذّر الاتصال بـ Instagram (" + describe(fetchError) + ").");
+      try {
+        const reply = await viaXhr(url, init);
+        useXhr = true;
+        return reply;
+      } catch (xhrError) {
+        throw new NetworkError("تعذّر الاتصال بـ Instagram (" + describe(fetchError) + " · " + describe(xhrError) + ").");
+      }
+    }
+    try {
+      return await viaXhr(url, init);
+    } catch (error) {
+      throw new NetworkError("تعذّر الاتصال بـ Instagram (" + describe(error) + ").");
+    }
+  }
+
+  /** معلومات تشخيص تُلحق برسالة الخطأ عند فشل الاتصال — تكفي لقطة شاشة واحدة لمعرفة السبب. */
+  async function diagnose() {
+    const parts = ["الإصدار " + VERSION, typeof window.require === "function" ? "سياق الصفحة" : "سياق معزول", "csrf " + (cookie("csrftoken") ? "✓" : "✗")];
+    const probe = async (label, run) => {
+      try {
+        parts.push(label + " " + (await run()).status);
+      } catch (error) {
+        parts.push(label + " ✗ " + describe(error));
+      }
+    };
+    const bare = { method: "GET", headers: {}, credentials: "same-origin" };
+    const listUrl = location.origin + PATH.list(viewerId(), "following") + "?count=1";
+    await probe("الصفحة", () => viaFetch(location.origin + "/", bare));
+    await probe("القائمة fetch", () => viaFetch(listUrl, bare));
+    await probe("القائمة XHR", () => viaXhr(listUrl, bare));
+    return parts.join(" · ");
+  }
+
   // طلب واحد فقط في كل لحظة: كل طلب ينتظر انتهاء الذي قبله
   let requestChain = Promise.resolve();
 
@@ -243,17 +315,9 @@
         init.headers["Content-Type"] = "application/x-www-form-urlencoded";
         init.body = new URLSearchParams(form).toString();
       }
-      let response;
-      let text;
-      try {
-        response = await fetch(url.toString(), init);
-        text = await response.text();
-      } catch (error) {
-        throw new NetworkError("تعذّر الاتصال بـ Instagram — تأكد من الإنترنت.");
-      }
-      const nextClaim = response.headers.get("x-ig-set-www-claim");
-      if (nextClaim) wwwClaim = nextClaim;
-      return parseResponse(response.status, response.redirected, response.url || "", text);
+      const reply = await transport(url.toString(), init);
+      if (reply.claim) wwwClaim = reply.claim;
+      return parseResponse(reply.status, reply.redirected, reply.url, reply.text);
     };
     const result = requestChain.then(run, run);
     requestChain = result.catch(() => undefined);
@@ -287,12 +351,8 @@
     }
     tokens = tokensFromHtml(document.documentElement.innerHTML);
     if (!tokens) {
-      try {
-        const response = await fetch("/", { credentials: "same-origin" });
-        tokens = tokensFromHtml(await response.text());
-      } catch (error) {
-        throw new NetworkError("تعذّر الاتصال بـ Instagram — تأكد من الإنترنت.");
-      }
+      const page = await transport(location.origin + "/", { method: "GET", headers: {}, credentials: "same-origin" });
+      tokens = tokensFromHtml(page.text);
     }
     if (!tokens) throw new SessionError("لم أجد رموز الجلسة في الصفحة. " + LOGIN_HINT);
     return tokens;
@@ -477,7 +537,9 @@
         scan.status = lists ? "done" : "idle";
       } else {
         if (error instanceof CleanerError) registerBlock(error);
-        Object.assign(scan, { status: "error", error: error instanceof CleanerError ? error.message : "خطأ غير متوقع: " + error.message });
+        let message = error instanceof CleanerError ? error.message : "خطأ غير متوقع: " + describe(error);
+        if (error instanceof NetworkError) message += " [" + (await diagnose()) + "]";
+        Object.assign(scan, { status: "error", error: message });
         save();
       }
     }
@@ -912,7 +974,8 @@
               }
               toast("تم. عند ضغط الإشارة في المرة القادمة ستطلب لصق الكود الجديد.");
             },
-          }, "🔄 تحديث كود الأداة (لمن يستخدم الإشارة المرجعية)"))),
+          }, "🔄 تحديث كود الأداة (لمن يستخدم الإشارة المرجعية)"),
+          el("span", { "data-version": VERSION }, " · الإصدار " + VERSION))),
       ui.actionbar, ui.confirm, ui.toast);
     ui.fab = el("button", { class: "fab", hidden: true, "aria-label": "إظهار أداة التصفية", onclick: show }, "🧹");
     root.append(ui.app, ui.fab);

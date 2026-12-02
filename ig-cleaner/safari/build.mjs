@@ -22,8 +22,13 @@ const SAFE = /[A-Za-z0-9\-_.!~*'();\/?:@&=+$,\[\]]/;
 const encode = (text) => [...text].map((ch) => (ch.charCodeAt(0) > 127 || SAFE.test(ch) ? ch : encodeURIComponent(ch))).join("");
 
 const bookmarklet = "javascript:" + encode(loader + ";void 0");
-// تطبيق الاختصارات ينتظر استدعاء completion()؛ في غيره الدالة غير موجودة فيُتجاوز السطر
-const tool = code + '\ntypeof completion==="function"&&completion();\n';
+// كود الأداة يُحقن في الصفحة كعنصر script بعنوان blob: (مسموح في سياسة أمان Instagram) بدل أن يعمل مباشرة:
+// تطبيق الاختصارات يشغّل الكود في سياق خاص به ينتهي عند completion()، وطلبات الشبكة منه تُرفض بعدها.
+// إن مُنع الحقن نشغّله في مكانه كما كان. خارج الاختصارات completion غير موجودة فيُتجاوز سطرها.
+const tool =
+  `(()=>{var c=${JSON.stringify(code)},r=function(){(0,eval)(c)};try{var s=document.createElement("script");` +
+  `s.src=URL.createObjectURL(new Blob([c],{type:"text/javascript"}));s.onerror=r;(document.head||document.documentElement).appendChild(s)}catch(e){r()}})();` +
+  '\ntypeof completion==="function"&&completion();\n';
 
 mkdirSync(join(here, "dist"), { recursive: true });
 writeFileSync(join(here, "dist", "bookmarklet.txt"), bookmarklet + "\n");

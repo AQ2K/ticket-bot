@@ -82,7 +82,7 @@ const problems = [];
 page.on("pageerror", (error) => problems.push("pageerror: " + error.message));
 page.on("console", (message) => {
   // رد 400 المحاكى للتحذير يسجّله المتصفح كخطأ تحميل — متوقع وليس خللاً في الأداة
-  if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) problems.push("console: " + message.text());
+  if (message.type() === "error" && !/^Failed to load resource|net::ERR_FAILED/.test(message.text())) problems.push("console: " + message.text());
 });
 
 const $ = (selector) => page.locator(selector);
@@ -111,6 +111,8 @@ const dialogs = [];
 page.on("dialog", (dialog) => { dialogs.push(dialog.message()); dialog.dismiss(); });
 await page.evaluate(toolCode);
 await page.evaluate(loaderCode);
+// كود الأداة يُحقن كعنصر script، فتنبيهه يأتي بعد لحظة
+for (let i = 0; i < 40 && dialogs.length < 2; i += 1) await page.waitForTimeout(50);
 assert.equal(dialogs.length, 2);
 assert.equal(await page.evaluate(() => Boolean(window.__igCleaner) || Boolean(document.getElementById("igc-paste"))), false);
 step("خارج Instagram: تنبيه فقط");
@@ -224,6 +226,33 @@ if (shots) await page.screenshot({ path: join(shots, "safari-blocked.png") });
 // زر التحديث يمسح الكود المحفوظ فيطلب المحمّل لصقه من جديد
 await $("main > p button").click();
 assert.equal(await page.evaluate(() => localStorage.getItem("igCleaner.code")), null);
+
+// 8) متصفح يرفض fetch (كما حدث على iOS) ← تنتقل الأداة إلى XMLHttpRequest والفحص ينجح
+await page.evaluate(() => { localStorage.removeItem("igCleaner.v1"); });
+await page.goto("https://www.instagram.com/");
+await watchCsp();
+await page.evaluate(() => {
+  const real = window.fetch;
+  window.fetch = (url, init) => (String(url).includes("/api/v1/") ? Promise.reject(new TypeError("Load failed")) : real(url, init));
+});
+await page.evaluate(toolCode);
+await $("[data-act=scan]").click();
+await $("[data-card=lists]").waitFor({ timeout: 60000 });
+assert.match((await $("[data-tab]").allTextContents())[2], /كل من أتابعهم/);
+step("fetch مرفوض: الفحص ينجح عبر XMLHttpRequest");
+
+// 9) فشل الاتصال كلياً ← رسالة فيها السبب الحقيقي ومعلومات التشخيص
+await page.goto("https://www.instagram.com/");
+await context.route("https://www.instagram.com/api/v1/friendships/**", (route) => route.abort());
+await page.evaluate(toolCode);
+await $("[data-act=scan]").click();
+const failure = $(".note.bad").filter({ hasText: "توقف الفحص" });
+await failure.waitFor({ timeout: 30000 });
+const failureText = await failure.textContent();
+assert.match(failureText, /تعذّر الاتصال بـ Instagram \(TypeError: .+ · Error: XHR error\)/);
+assert.match(failureText, /الإصدار \d+ · سياق (الصفحة|معزول) · csrf ✓ · الصفحة 200 · القائمة fetch ✗ .+ · القائمة XHR ✗/);
+await context.unroute("https://www.instagram.com/api/v1/friendships/**");
+step("فشل الاتصال: " + failureText.slice(0, 110) + "…");
 
 assert.equal(fake.maxInflight, 1, "طلب واحد فقط في كل لحظة");
 assert.deepEqual(problems, []);
