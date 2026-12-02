@@ -25,10 +25,10 @@ const bookmarklet = "javascript:" + encode(loader + ";void 0");
 // كود الأداة يُحقن في الصفحة كعنصر script بعنوان blob: (مسموح في سياسة أمان Instagram) بدل أن يعمل مباشرة:
 // تطبيق الاختصارات يشغّل الكود في سياق خاص به ينتهي عند completion()، وطلبات الشبكة منه تُرفض بعدها.
 // إن مُنع الحقن نشغّله في مكانه كما كان. خارج الاختصارات completion غير موجودة فيُتجاوز سطرها.
-const tool =
-  `(()=>{var c=${JSON.stringify(code)},r=function(){(0,eval)(c)};try{var s=document.createElement("script");` +
-  `s.src=URL.createObjectURL(new Blob([c],{type:"text/javascript"}));s.onerror=r;(document.head||document.documentElement).appendChild(s)}catch(e){r()}})();` +
-  '\ntypeof completion==="function"&&completion();\n';
+// سياسة أمان X تمنع blob: و eval، فلا نحقن الكود كسكربت blob (كما في انستقرام). بدلاً من ذلك:
+// • عبر الاختصارات: ينفّذه WebKit مباشرة (سكربت المستخدم لا يخضع لـ CSP الصفحة)، فنتركه كما هو.
+// • عبر الإشارة المرجعية: يحفظه المحمّل ويحقنه كسكربت inline يحمل nonce الصفحة (loader.js).
+const tool = code + '\ntypeof completion==="function"&&completion();\n';
 
 mkdirSync(join(here, "dist"), { recursive: true });
 writeFileSync(join(here, "dist", "bookmarklet.txt"), bookmarklet + "\n");

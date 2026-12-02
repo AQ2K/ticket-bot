@@ -24,7 +24,7 @@
   // ═══════════════ الثوابت ═══════════════
 
   // رقم البناء يظهر أسفل الأداة وفي رسائل الخطأ — ليُعرف من لقطة الشاشة أي نسخة تعمل
-  const VERSION = 1;
+  const VERSION = 2;
   // توكن الوصول العام لواجهة ويب X (ليس سراً — يرسله موقع x.com مع كل طلب). إن توقفت العمليات بخطأ مصادقة فحدّثه من DevTools.
   const BEARER =
     "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";

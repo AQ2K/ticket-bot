@@ -18,9 +18,9 @@ const loaderCode = decodeURIComponent(bookmarklet.slice("javascript:".length));
 assert.ok(bookmarklet.length < 3000 && !/[ #\n]/.test(bookmarklet), "عنوان الإشارة قصير وبلا محارف يفسدها المتصفح");
 
 const CDN = "https://pbs.twimg.com";
-const CSP = "default-src 'self' blob:; script-src 'self' blob: 'nonce-x' 'wasm-unsafe-eval'; style-src 'self' data: blob: 'unsafe-inline'; " +
+const CSP = "default-src 'self'; script-src 'self' 'nonce-testnonce' 'unsafe-inline' 'wasm-unsafe-eval' *.twimg.com; style-src 'self' data: 'unsafe-inline'; " +
   "connect-src 'self' *.twimg.com; img-src 'self' data: blob: *.twimg.com; media-src 'self' data: blob:";
-const HOME = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>X</title></head><body><h1>X (fake)</h1></body></html>`;
+const HOME = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>X</title><script nonce="testnonce">window.__xpage=1;<\/script></head><body><h1>X (fake)</h1></body></html>`;
 const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 
 // حساب بشكل نتيجة GraphQL لـ X

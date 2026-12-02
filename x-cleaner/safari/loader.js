@@ -1,26 +1,46 @@
 /*
- * 🔖 محمّل الإشارة المرجعية — قصير عمداً
- * =======================================
- * حقل عنوان الإشارة في سفاري لا يحتمل لصق كود الأداة كاملاً (عشرات آلاف الأحرف)، فتحمل الإشارة
- * هذا المحمّل الصغير فقط: أول مرة يعرض مربعاً تلصق فيه كود الأداة (dist/tool.txt) مرة واحدة،
- * يحفظه في localStorage لمتصفحك على x.com، ثم يشغّله. بعدها ضغطة الإشارة تشغّل الأداة مباشرة.
- * التشغيل عبر عنصر script بعنوان blob: لأن سياسة أمان Instagram تسمح به وتمنع eval.
+ * 🔖 محمّل الإشارة المرجعية لـ X — قصير عمداً
+ * ===========================================
+ * حقل عنوان الإشارة في المتصفح لا يحتمل لصق كود الأداة كاملاً، فتحمل الإشارة هذا المحمّل الصغير فقط:
+ * أول مرة يعرض مربعاً تلصق فيه كود الأداة (dist/tool.txt) مرة واحدة، يحفظه في localStorage على x.com، ثم يشغّله.
+ *
+ * سياسة أمان X تمنع eval و blob: للسكربتات، لكنها تسمح بسكربت يحمل «nonce» الصفحة. فنقرأ الـ nonce من
+ * سكربتات الصفحة ونضعه على سكربتنا الداخلي ليُسمح به. (الإشارة المرجعية تعمل في عالم الصفحة فيُقرأ الـ nonce.)
  */
 (() => {
   if (window.__xCleaner) {
     window.__xCleaner.show();
     return;
   }
-  if (!/(^|\.)(x\.com|twitter\.com)$/i.test(location.hostname)) {
+  if (!/(^|\.)(x|twitter)\.com$/i.test(location.hostname)) {
     alert("افتح x.com في المتصفح وسجّل الدخول، ثم شغّل الأداة من هناك.");
     return;
   }
   const KEY = "xCleaner.code";
   const run = (code) => {
+    // nonce الصفحة محجوب كخاصية content، لكنه يُقرأ من خاصية IDL ‎.nonce‎ لسكربتات نفس الأصل
+    let nonce = "";
+    try {
+      for (const node of document.querySelectorAll("script")) {
+        if (node.nonce) {
+          nonce = node.nonce;
+          break;
+        }
+      }
+    } catch (error) {
+      nonce = "";
+    }
     const script = document.createElement("script");
-    script.src = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
-    script.onerror = () => alert("تعذّر تشغيل الكود هنا — استخدم طريقة الاختصارات.");
-    document.documentElement.appendChild(script);
+    if (nonce) script.setAttribute("nonce", nonce);
+    script.textContent = code;
+    (document.head || document.documentElement).appendChild(script);
+    script.remove();
+    // سكربت inline لا يطلق onerror؛ نتأكد بعد لحظة أن الأداة اشتغلت فعلاً
+    setTimeout(() => {
+      if (!window.__xCleaner && !document.getElementById("ig-cleaner-root")) {
+        alert("تعذّر تشغيل الكود هنا (سياسة أمان X) — استخدم طريقة الاختصارات.");
+      }
+    }, 500);
   };
   let saved = null;
   try {
@@ -43,7 +63,7 @@
   const box = make("div", "", "position:fixed;inset:0;z-index:2147483647;background:#fff;color:#111;direction:rtl;display:flex;flex-direction:column;gap:12px;padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom));font:16px -apple-system,sans-serif");
   box.id = "igc-paste";
   const area = make("textarea", "", "flex:1;min-height:0;direction:ltr;font:12px monospace;color:#111;background:#f3f3f3;border:1px solid #999;border-radius:8px;padding:8px");
-  const go = make("button", "تشغيل", button + "background:#2f6fed;color:#fff");
+  const go = make("button", "تشغيل", button + "background:#1d9bf0;color:#fff");
   const cancel = make("button", "إلغاء", button + "background:#e6e6e6;color:#111");
   go.onclick = () => {
     const code = area.value.trim();
