@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تصفية متابعي Instagram</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --ink: #1c2330; --muted: #667085; --line: #e3e6ec;
+    --accent: #2f6fed; --accent-ink: #ffffff; --accent-soft: #e9f0ff;
+    --ok: #17804d; --ok-soft: #e4f5ec; --warn: #a15c00; --warn-soft: #fff3dc;
+    --bad: #c0362c; --bad-soft: #fde8e6; --radius: 14px;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11141a; --card: #1a1f28; --ink: #e8ebf1; --muted: #98a2b3; --line: #2a313d;
+      --accent: #6b9bff; --accent-ink: #0d1420; --accent-soft: #1d2a45;
+      --ok: #55c58c; --ok-soft: #16301f; --warn: #f0b659; --warn-soft: #3a2c10;
+      --bad: #ff8478; --bad-soft: #3d1a17;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.7 "Segoe UI", Tahoma, "Noto Sans Arabic", "Geeza Pro", system-ui, sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 16px 16px 120px; display: grid; gap: 14px; }
+  header.top { max-width: 860px; margin: 0 auto; padding: 22px 16px 4px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  header.top h1 { font-size: 21px; margin: 0; flex: 1; min-width: 200px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+  .card h2 { font-size: 16px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  [hidden] { display: none !important; }
+
+  button, input, select { font: inherit; color: inherit; }
+  button {
+    border: 1px solid var(--line); background: var(--card); border-radius: 10px;
+    padding: 7px 14px; cursor: pointer; white-space: nowrap;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button.danger { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
+  button.ghost { border-color: transparent; background: transparent; color: var(--accent); padding-inline: 8px; }
+  input[type=text], input[type=password], input[type=number], input[type=search] {
+    border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 7px 10px; min-width: 0;
+  }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input[type=number] { width: 86px; text-align: center; direction: ltr; }
+
+  .chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 2px 10px; font-size: 13px; background: var(--accent-soft); color: var(--accent); }
+  .chip.ok { background: var(--ok-soft); color: var(--ok); }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.bad { background: var(--bad-soft); color: var(--bad); }
+  .note { border-radius: 10px; padding: 9px 12px; background: var(--warn-soft); color: var(--warn); font-size: 14px; }
+  .note.bad { background: var(--bad-soft); color: var(--bad); }
+  .note.info { background: var(--accent-soft); color: var(--accent); }
+
+  .speed-grid { display: grid; gap: 10px; }
+  .speed-grid label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .tabs button { border-radius: 999px; }
+  .tabs button[aria-selected=true] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  .toolbar input[type=search] { flex: 1; min-width: 150px; }
+  .list { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .item:last-child { border-bottom: 0; }
+  .item.protected { opacity: .6; }
+  .item input[type=checkbox] { width: 19px; height: 19px; flex: none; accent-color: var(--accent); cursor: pointer; }
+  .item .who { flex: 1; min-width: 0; }
+  .item .who a { color: var(--ink); font-weight: 600; text-decoration: none; direction: ltr; unicode-bidi: isolate; }
+  .item .who a:hover { color: var(--accent); text-decoration: underline; }
+  .item .who .name { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .tags { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+  .tag { font-size: 12px; border-radius: 6px; padding: 0 6px; background: var(--bg); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+  .tag.sus { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+  .tag.ver { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+  .star { border: 0; background: transparent; padding: 2px 4px; font-size: 18px; line-height: 1; opacity: .35; }
+  .star[aria-pressed=true] { opacity: 1; }
+  .empty { padding: 26px 12px; text-align: center; color: var(--muted); }
+
+  .bar { height: 10px; border-radius: 999px; background: var(--bg); overflow: hidden; border: 1px solid var(--line); margin: 10px 0; }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .4s; }
+  .events { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 10px; max-height: 84px; overflow: hidden; }
+  .events span { font-size: 12px; border-radius: 6px; padding: 0 6px; background: var(--ok-soft); color: var(--ok); direction: ltr; unicode-bidi: isolate; }
+  .events span.fail { background: var(--bad-soft); color: var(--bad); }
+  .stats { display: flex; gap: 18px; flex-wrap: wrap; }
+  .stats b { font-size: 20px; }
+
+  #actionbar {
+    position: fixed; inset-inline: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line);
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); box-shadow: 0 -6px 18px rgba(0,0,0,.08);
+  }
+  #actionbar > div { max-width: 860px; margin: 0 auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  dialog { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); color: var(--ink); max-width: 460px; width: calc(100% - 32px); padding: 20px; }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog h3 { margin: 0 0 8px; font-size: 17px; }
+  #toast {
+    position: fixed; top: 14px; inset-inline: 0; margin: 0 auto; width: fit-content; max-width: calc(100% - 32px);
+    background: var(--ink); color: var(--bg); border-radius: 10px; padding: 8px 14px; font-size: 14px; z-index: 20;
+  }
+  ol.steps { margin: 8px 0; padding-inline-start: 22px; }
+  code { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; direction: ltr; unicode-bidi: isolate; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>🧹 تصفية متابعي Instagram</h1>
+  <span id="account" class="chip" hidden></span>
+</header>
+
+<main>
+  <div id="demo-note" class="note info" hidden>🎭 <b>وضع التجربة:</b> كل الحسابات هنا وهمية، ولا يُرسل أي شيء إلى Instagram.</div>
+  <div id="cooldown" class="note bad" hidden></div>
+
+  <!-- 🔐 الجلسة -->
+  <section class="card" id="session-card">
+    <h2>🔐 الجلسة</h2>
+    <div id="session-ok" class="row" hidden>
+      <span class="chip ok">✅ الجلسة محفوظة على جهازك</span>
+      <span class="grow"></span>
+      <button id="session-change" class="ghost">تغيير الجلسة</button>
+    </div>
+    <div id="session-form" hidden>
+      <p class="muted" style="margin-top:0">الصق قيمة كوكي <code>sessionid</code> للحساب الذي تريد تصفيته:</p>
+      <div class="row">
+        <input id="session-input" class="grow" type="password" autocomplete="off" spellcheck="false" placeholder="sessionid" aria-label="sessionid">
+        <button id="session-save" class="primary">حفظ</button>
+        <button id="session-cancel" class="ghost" hidden>إلغاء</button>
+      </div>
+      <ol class="steps small muted">
+        <li>افتح <b>instagram.com</b> في متصفح الكمبيوتر وسجّل الدخول.</li>
+        <li>اضغط <b>F12</b> ← تبويب <b>Application</b> ← <b>Cookies</b> ← instagram.com.</li>
+        <li>انسخ قيمة <code>sessionid</code> والصقها هنا.</li>
+      </ol>
+      <p class="small muted" style="margin-bottom:0">تُحفظ في ملف على جهازك فقط ولا تُرسل إلا إلى Instagram. لا تسجّل الخروج من ذلك المتصفح (تسجيل الخروج يُبطلها).</p>
+    </div>
+  </section>
+
+  <!-- ⏱️ السرعة -->
+  <section class="card" id="speed-card">
+    <h2>⏱️ السرعة</h2>
+    <div class="presets">
+      <button data-preset="calm">🐢 هادئ</button>
+      <button data-preset="medium">🚶 متوسط</button>
+      <button data-preset="fast">⚡ سريع</button>
+    </div>
+    <div class="speed-grid">
+      <label>الفترة بين كل حساب وحساب <input id="set-delay" type="number" inputmode="numeric"> ثانية</label>
+      <label>استراحة بعد كل <input id="set-burst" type="number" inputmode="numeric"> حساب، لمدة <input id="set-pause" type="number" inputmode="numeric"> ثانية <span class="muted small">(0 = بلا استراحة)</span></label>
+      <label>الحد الأقصى في الساعة <input id="set-hourly" type="number" inputmode="numeric"> وفي 24 ساعة <input id="set-daily" type="number" inputmode="numeric"> <span class="muted small">(0 = بلا حد)</span></label>
+    </div>
+    <p id="speed-summary" class="row" style="margin:12px 0 0"></p>
+    <p id="speed-risk" class="small muted" style="margin:6px 0 0"></p>
+  </section>
+
+  <!-- 🔎 الفحص -->
+  <section class="card" id="scan-card">
+    <h2>🔎 الفحص</h2>
+    <div class="row">
+      <div class="grow" id="scan-text"></div>
+      <button id="scan-cancel" hidden>إلغاء</button>
+      <button id="scan-start" class="primary">فحص الحساب</button>
+    </div>
+    <div id="scan-warn" class="note" style="margin-top:10px" hidden></div>
+  </section>
+
+  <!-- ⚙️ التنفيذ -->
+  <section class="card" id="job-card" hidden>
+    <h2 id="job-title"></h2>
+    <div class="stats">
+      <span><b id="job-done">0</b> <span class="muted">من</span> <b id="job-total">0</b></span>
+      <span id="job-failed-wrap" hidden>لم تتأكد: <b id="job-failed">0</b></span>
+      <span id="job-left-wrap" hidden>الباقي: <b id="job-left">0</b></span>
+    </div>
+    <div class="bar"><i id="job-bar"></i></div>
+    <div id="job-wait" class="muted"></div>
+    <div id="job-error" class="note bad" style="margin-top:8px" hidden></div>
+    <div id="job-events" class="events"></div>
+    <div class="row" style="margin-top:12px">
+      <span class="grow"></span>
+      <button id="job-dismiss" class="ghost" hidden>إخفاء</button>
+      <button id="job-resume" class="primary" hidden></button>
+      <button id="job-stop" class="danger" hidden>⏹ إيقاف</button>
+    </div>
+  </section>
+
+  <!-- 📋 القوائم -->
+  <section class="card" id="lists-card" hidden>
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <div id="tab-warn" class="note" style="margin-bottom:10px" hidden></div>
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="بحث باليوزر أو الاسم" aria-label="بحث">
+      <label id="suspect-wrap" class="row small" hidden><input id="suspect-only" type="checkbox"> المشتبه بهم فقط</label>
+      <button id="select-all"></button>
+      <button id="select-none">إلغاء التحديد</button>
+    </div>
+    <div id="list" class="list"></div>
+    <div class="row" style="margin-top:10px; justify-content:center">
+      <button id="more" hidden></button>
+    </div>
+    <p class="small muted" style="margin:10px 0 0">⭐ النجمة تحمي الحساب: لا يُحدَّد ولا يُنفَّذ عليه شيء حتى تزيلها.</p>
+  </section>
+</main>
+
+<div id="actionbar" hidden>
+  <div>
+    <span id="selected-count" class="grow"></span>
+    <button id="go" class="primary"></button>
+  </div>
+</div>
+
+<dialog id="confirm">
+  <h3 id="confirm-title"></h3>
+  <p id="confirm-text" style="margin:0 0 8px"></p>
+  <p id="confirm-speed" class="small muted" style="margin:0 0 8px"></p>
+  <p class="note small" style="margin:0 0 14px">الأتمتة مخالفة لشروط Instagram. كلما زادت السرعة والعدد زاد احتمال تقييد الحساب أو حظره.</p>
+  <div class="row">
+    <span class="grow"></span>
+    <button id="confirm-no">رجوع</button>
+    <button id="confirm-yes" class="primary">ابدأ</button>
+  </div>
+</dialog>
+
+<div id="toast" hidden role="status"></div>
+
+<script>
+"use strict";
+const TOKEN = "__TOKEN__";
+const PAGE = 200;
+const $ = (id) => document.getElementById(id);
+
+const PRESETS = {
+  calm:   { delay: 45, burst: 10, pause: 600, hourly: 30,  daily: 120 },
+  medium: { delay: 20, burst: 10, pause: 300, hourly: 60,  daily: 150 },
+  fast:   { delay: 5,  burst: 20, pause: 120, hourly: 200, daily: 400 },
+};
+const SIGNALS = { nopic: "بدون صورة", digits: "يوزر عشوائي", noname: "بدون اسم" };
+const TABS = {
+  nofollowback: { label: "أتابعهم ولا يتابعوني", mode: "unfollow", verb: "إلغاء متابعة" },
+  followers:    { label: "كل متابعيني",          mode: "remove",   verb: "حذف" },
+  following:    { label: "كل من أتابعهم",        mode: "unfollow", verb: "إلغاء متابعة" },
+};
+
+let S = null;                 // آخر حالة من السيرفر
+let skew = 0;                 // فرق ساعة السيرفر عن ساعة المتصفح
+let lists = null;             // {following, followers, followerIds, followingIds, whitelist}
+let listsVersion = -1;
+let tab = "nofollowback";
+const selected = { nofollowback: new Set(), followers: new Set(), following: new Set() };
+let shown = PAGE;
+let settingsDirty = false;
+let sessionEditing = false;
+let saveTimer = null;
+
+// ── أدوات ──────────────────────────────────────────────────
+
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (value === true) node.setAttribute(key, "");
+    else if (value !== false && value != null) node.setAttribute(key, value);
+  }
+  for (const child of children) node.append(child);   // نصوص Instagram تُضاف كنص فقط — لا innerHTML أبداً
+  return node;
+}
+const num = (value) => Number(value).toLocaleString("en");
+
+/** صيغة المعدود العربية: 1 مفرد، 2 مثنى، 3–10 جمع، 11 فأكثر مفرد. */
+function count(n, one, two, few) {
+  if (n === 1) return one;
+  if (n === 2) return two;
+  const tail = n % 100;
+  return num(n) + " " + (tail >= 3 && tail <= 10 ? few : one);
+}
+const accounts = (n) => count(n, "حساب", "حسابان", "حسابات");
+
+function duration(seconds) {
+  seconds = Math.max(0, Math.round(seconds));
+  if (seconds < 60) return count(seconds, "ثانية", "ثانيتان", "ثوانٍ");
+  const minutes = Math.ceil(seconds / 60);
+  const d = Math.floor(minutes / 1440), h = Math.floor((minutes % 1440) / 60), m = minutes % 60;
+  return [d && count(d, "يوم", "يومان", "أيام"), h && count(h, "ساعة", "ساعتان", "ساعات"), m && count(m, "دقيقة", "دقيقتان", "دقائق")]
+    .filter(Boolean).join(" و ");
+}
+
+let toastTimer = null;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 3500);
+}
+
+async function api(path, body) {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Token": TOKEN, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({ error: "رد غير مفهوم من السيرفر" }));
+  if (!response.ok) throw new Error(data.error || "HTTP " + response.status);
+  return data;
+}
+async function act(path, body) {
+  try { apply(await api(path, body || {})); return true; }
+  catch (error) { toast(error.message); return false; }
+}
+
+// ── السرعة ─────────────────────────────────────────────────
+
+const FIELDS = ["delay", "burst", "pause", "hourly", "daily"];
+function readSettings() {
+  const out = {};
+  for (const key of FIELDS) out[key] = Number($("set-" + key).value) || 0;
+  return out;
+}
+/** عدد الحسابات في الساعة بهذه الإعدادات، وزمن تنفيذ عدد معيّن. */
+function pace(settings, total) {
+  const jitter = 1 + (S ? S.jitter : 0.25) / 2;
+  let per = settings.delay * jitter;
+  if (settings.burst > 0 && settings.pause > 0) per += settings.pause * jitter / settings.burst;
+  let hourly = 3600 / Math.max(per, 1);
+  if (settings.hourly > 0) hourly = Math.min(hourly, settings.hourly);
+  let seconds = total ? total / hourly * 3600 : 0;
+  if (total && settings.daily > 0 && total > settings.daily) {
+    const fullDays = Math.ceil(total / settings.daily) - 1;
+    const rest = total - fullDays * settings.daily;
+    seconds = fullDays * 86400 + rest / hourly * 3600;
+  }
+  return { hourly, seconds };
+}
+function renderSpeed() {
+  const settings = readSettings();
+  const { hourly } = pace(settings, 0);
+  const summary = $("speed-summary");
+  summary.replaceChildren();
+  let level = "ok", label = "هادئ", risk = "سرعة قريبة من الاستخدام العادي — أقل احتمالاً لتقييد الحساب.";
+  if (hourly > 200) { level = "bad"; label = "سريع جداً"; risk = "بهذه السرعة يغلب أن يقيّد Instagram الحساب مؤقتاً (حظر إجراء) بعد عدد قليل من العمليات."; }
+  else if (hourly > 60) { level = "warn"; label = "سريع"; risk = "أسرع من الاستخدام العادي — احتمال تقييد الحساب أعلى، خصوصاً مع أعداد كبيرة."; }
+  summary.append(el("span", { class: "chip " + level }, "≈ " + num(Math.round(hourly)) + " حساب في الساعة · " + label));
+  if (settings.daily === 0) summary.append(el("span", { class: "chip warn" }, "بلا حد يومي"));
+  else if (settings.daily > 300) summary.append(el("span", { class: "chip warn" }, "حد يومي مرتفع"));
+  $("speed-risk").textContent = risk + " التقدير تقريبي — Instagram لا يعلن حدوده. عند أي تحذير منه تتوقف العملية فوراً.";
+}
+function fillSettings(settings) {
+  for (const key of FIELDS) {
+    const input = $("set-" + key);
+    input.value = settings[key];
+    if (S) { input.min = S.spec[key][1]; input.max = S.spec[key][2]; }
+  }
+  renderSpeed();
+}
+function queueSaveSettings() {
+  settingsDirty = true;
+  renderSpeed();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try {
+      const state = await api("/api/settings", readSettings());
+      settingsDirty = false;
+      S = state;
+      fillSettings(state.settings);   // السيرفر قد يعدّل القيم لتبقى ضمن المدى المسموح
+    } catch (error) { toast(error.message); settingsDirty = false; }
+  }, 600);
+}
+
+// ── القوائم ────────────────────────────────────────────────
+
+async function loadLists() {
+  const data = await api("/api/lists");
+  listsVersion = data.version;
+  lists = {
+    following: data.following,
+    followers: data.followers,
+    followerIds: new Set(data.followers.map((user) => user.id)),
+    followingIds: new Set(data.following.map((user) => user.id)),
+    whitelist: new Set(data.whitelist),
+  };
+  // ما لم يعد في القائمة (نُفِّذ عليه) يخرج من التحديد
+  const alive = { nofollowback: lists.followingIds, following: lists.followingIds, followers: lists.followerIds };
+  for (const key of Object.keys(selected)) {
+    for (const id of [...selected[key]]) if (!alive[key].has(id)) selected[key].delete(id);
+  }
+  renderLists();
+}
+function sourceOf(name) {
+  if (!lists) return [];
+  if (name === "followers") return lists.followers;
+  if (name === "following") return lists.following;
+  return lists.following.filter((user) => !lists.followerIds.has(user.id));
+}
+function filtered() {
+  const query = $("search").value.trim().toLowerCase();
+  const suspectOnly = tab === "followers" && $("suspect-only").checked;
+  return sourceOf(tab).filter((user) =>
+    (!suspectOnly || user.suspect) &&
+    (!query || user.username.toLowerCase().includes(query) || user.name.toLowerCase().includes(query)));
+}
+/** لماذا لا يصح الاعتماد على هذا التبويب الآن؟ (نص التحذير، وهل يُمنع التنفيذ) */
+function tabProblem() {
+  const scan = S.scan;
+  if (tab === "nofollowback" && !scan.followers_complete)
+    return { text: "قائمة متابعيك أكبر من الحد الذي يُقرأ، فلا يمكن معرفة من لا يتابعك بدقة. هذه القائمة معطّلة حتى لا تُلغى متابعة حسابات تتابعك فعلاً.", block: true };
+  if (tab === "nofollowback" && lists && lists.followers.length === 0 && lists.following.length > 0)
+    return { text: "قائمة متابعيك رجعت فارغة — غالباً خلل من Instagram وليست الحقيقة. تأكد من صفحتك قبل أن تحدد أي حساب.", block: false };
+  if (tab === "followers" && !scan.followers_complete)
+    return { text: "قائمة متابعيك طويلة جداً — يظهر هنا أحدث جزء منها فقط.", block: false };
+  return null;
+}
+function renderTabs() {
+  const tabs = $("tabs");
+  tabs.replaceChildren();
+  for (const [name, meta] of Object.entries(TABS)) {
+    tabs.append(el("button", {
+      role: "tab", "aria-selected": String(name === tab), "data-tab": name,
+      onclick: () => { tab = name; shown = PAGE; $("search").value = ""; renderLists(); },
+    }, meta.label + " (" + num(sourceOf(name).length) + ")"));
+  }
+}
+function renderLists() {
+  if (!lists || !S) return;
+  renderTabs();
+  const problem = tabProblem();
+  $("tab-warn").hidden = !problem;
+  if (problem) { $("tab-warn").textContent = problem.text; $("tab-warn").className = "note" + (problem.block ? " bad" : ""); }
+  $("suspect-wrap").hidden = tab !== "followers";
+
+  const items = problem && problem.block ? [] : filtered();
+  const picked = selected[tab];
+  const list = $("list");
+  const fragment = document.createDocumentFragment();
+  for (const user of items.slice(0, shown)) fragment.append(renderItem(user, picked));
+  if (!items.length) fragment.append(el("div", { class: "empty" }, problem && problem.block ? "القائمة معطّلة" : "لا توجد حسابات هنا"));
+  list.replaceChildren(fragment);
+
+  $("more").hidden = items.length <= shown;
+  $("more").textContent = "عرض المزيد (" + num(items.length - shown) + ")";
+  const selectable = items.filter((user) => !lists.whitelist.has(user.id)).length;
+  $("select-all").textContent = "تحديد الكل (" + num(selectable) + ")";
+  $("select-all").disabled = !selectable;
+  renderActionBar();
+}
+function renderItem(user, picked) {
+  const isProtected = lists.whitelist.has(user.id);
+  const checkbox = el("input", {
+    type: "checkbox", "aria-label": "تحديد " + user.username, disabled: isProtected,
+    onchange: (event) => { event.target.checked ? picked.add(user.id) : picked.delete(user.id); renderActionBar(); },
+  });
+  checkbox.checked = picked.has(user.id) && !isProtected;
+  const tags = el("div", { class: "tags" });
+  if (user.verified) tags.append(el("span", { class: "tag ver" }, "موثّق"));
+  if (tab === "following" && lists.followerIds.has(user.id)) tags.append(el("span", { class: "tag" }, "يتابعك"));
+  if (tab === "followers" && lists.followingIds.has(user.id)) tags.append(el("span", { class: "tag" }, "تتابعه"));
+  if (tab === "followers" && user.suspect) tags.append(el("span", { class: "tag sus", title: (user.signals || []).map((s) => SIGNALS[s]).join("، ") }, "مشتبه"));
+  if (user.private) tags.append(el("span", { class: "tag" }, "خاص"));
+  const star = el("button", {
+    class: "star", "aria-pressed": String(isProtected), title: isProtected ? "إزالة الحماية" : "حماية هذا الحساب",
+    "aria-label": (isProtected ? "إزالة حماية " : "حماية ") + user.username,
+    onclick: () => toggleProtect(user.id, !isProtected),
+  }, "⭐");
+  return el("div", { class: "item" + (isProtected ? " protected" : ""), "data-id": user.id },
+    checkbox,
+    el("div", { class: "who" },
+      el("a", { href: "https://www.instagram.com/" + encodeURIComponent(user.username) + "/", target: "_blank", rel: "noopener noreferrer" }, "@" + user.username),
+      el("div", { class: "name" }, user.name || "—")),
+    tags, star);
+}
+async function toggleProtect(id, on) {
+  try {
+    const data = await api("/api/whitelist", { id, on });
+    lists.whitelist = new Set(data.whitelist);
+    if (on) for (const set of Object.values(selected)) set.delete(id);
+    renderLists();
+  } catch (error) { toast(error.message); }
+}
+function renderActionBar() {
+  const busy = !S || !lists || (S.job && S.job.status === "running") || S.scan.status !== "done";
+  const picked = selected[tab].size;
+  const problem = lists && S ? tabProblem() : null;
+  $("actionbar").hidden = busy || !picked;
+  $("selected-count").textContent = "المحدَّد: " + accounts(picked);
+  $("go").textContent = TABS[tab].verb + " " + accounts(picked);
+  $("go").disabled = Boolean(problem && problem.block) || (S && S.cooldown.until > 0);
+}
+
+// ── عرض الحالة ─────────────────────────────────────────────
+
+const JOB_TITLES = {
+  running: (job) => "⚙️ جاري " + (job.mode === "unfollow" ? "إلغاء المتابعة" : "حذف المتابعين") + "...",
+  done: () => "✅ اكتملت العملية",
+  stopped: () => "⏹ العملية متوقفة",
+  blocked: () => "⛔ توقفت العملية — Instagram طلب التهدئة",
+  session: () => "🔐 توقفت العملية — مشكلة في الجلسة",
+  failed: () => "⚠️ توقفت العملية — أخطاء متتالية",
+};
+const WAIT_TEXT = { delay: "الحساب التالي بعد", burst: "استراحة — الاستئناف بعد", quota: "بلغت الحد المسموح — الاستئناف بعد" };
+
+function renderJob() {
+  const job = S.job;
+  $("job-card").hidden = !job;
+  if (!job) return;
+  const running = job.status === "running";
+  $("job-title").textContent = JOB_TITLES[job.status](job);
+  $("job-done").textContent = num(job.done);
+  $("job-total").textContent = num(job.total);
+  $("job-failed-wrap").hidden = !job.failed.length;
+  $("job-failed").textContent = num(job.failed.length);
+  $("job-left-wrap").hidden = running || !job.remaining;
+  $("job-left").textContent = num(job.remaining);
+  $("job-bar").style.width = (job.total ? Math.round((job.total - job.remaining) / job.total * 100) : 0) + "%";
+  const left = job.wait_until ? job.wait_until - (Date.now() / 1000 + skew) : 0;
+  $("job-wait").textContent = running && job.wait_until ? WAIT_TEXT[job.wait_reason] + " " + duration(left)
+    : job.last ? "آخر حساب: @" + job.last : "";
+  $("job-error").hidden = !job.error || job.status === "done";
+  $("job-error").textContent = job.error || "";
+  $("job-error").className = "note" + (job.status === "stopped" ? " info" : " bad");
+  const events = $("job-events");
+  events.replaceChildren(...job.events.slice(-24).reverse().map((event) =>
+    el("span", { class: event.ok ? "" : "fail" }, (event.ok ? "✓ " : "✗ ") + "@" + event.u)));
+  $("job-stop").hidden = !running;
+  const canResume = !running && job.remaining > 0 && !S.cooldown.until && S.scan.status !== "running";
+  $("job-resume").hidden = !canResume;
+  $("job-resume").textContent = "▶️ إكمال الباقي (" + num(job.remaining) + ")";
+  $("job-dismiss").hidden = running;
+}
+
+function renderScan() {
+  const scan = S.scan;
+  const running = scan.status === "running";
+  const jobRunning = S.job && S.job.status === "running";
+  $("scan-start").hidden = running;
+  $("scan-start").disabled = !S.session.present || jobRunning || S.cooldown.until > 0;
+  $("scan-start").textContent = scan.status === "done" ? "إعادة الفحص" : "فحص الحساب";
+  $("scan-cancel").hidden = !running;
+  const counts = "تتابع " + num(scan.following) + " · يتابعك " + num(scan.followers);
+  let text = "يقرأ قائمة من تتابعهم وقائمة متابعيك، ثم تحدد أنت من القوائم.";
+  if (running) text = "⏳ جاري القراءة... " + counts + " — القراءة متمهّلة عمداً وقد تستغرق عدة دقائق.";
+  else if (scan.status === "done") text = "📊 " + counts + " — قارن الرقمين بصفحتك: إن اختلفا كثيراً فالقراءة ناقصة.";
+  else if (!S.session.present) text = "أضف جلسة حسابك أولاً.";
+  $("scan-text").textContent = text;
+  $("scan-warn").hidden = scan.status !== "error";
+  $("scan-warn").textContent = "توقف الفحص: " + scan.error;
+  $("scan-warn").className = "note bad";
+}
+
+function renderSession() {
+  const present = S.session.present;
+  $("session-card").hidden = S.demo;
+  $("account").hidden = !present;
+  $("account").textContent = S.demo ? "حساب تجريبي" : "حساب رقم " + S.session.viewer;
+  const editing = sessionEditing || !present;
+  $("session-ok").hidden = editing;
+  $("session-form").hidden = !editing;
+  $("session-cancel").hidden = !present;
+  $("session-change").disabled = (S.job && S.job.status === "running") || S.scan.status === "running";
+}
+
+function apply(state) {
+  S = state;
+  skew = state.now - Date.now() / 1000;
+  $("demo-note").hidden = !state.demo;
+  const cooling = state.cooldown.until > 0;
+  $("cooldown").hidden = !cooling;
+  if (cooling) $("cooldown").textContent = "⛔ فترة تهدئة بعد تحذير من Instagram — الباقي: " +
+    duration(state.cooldown.until - state.now) + ". " + state.cooldown.reason;
+  renderSession();
+  const jobRunning = state.job && state.job.status === "running";
+  if (!settingsDirty && !FIELDS.some((key) => document.activeElement === $("set-" + key))) fillSettings(state.settings);
+  for (const key of FIELDS) $("set-" + key).disabled = jobRunning;
+  for (const button of document.querySelectorAll("[data-preset]")) button.disabled = jobRunning;
+  renderScan();
+  renderJob();
+  $("lists-card").hidden = state.scan.status !== "done" || jobRunning;
+  if (state.scan.status === "done" && state.version !== listsVersion) loadLists().catch((error) => toast(error.message));
+  else renderActionBar();
+}
+
+async function tick() {
+  try { apply(await api("/api/state")); }
+  catch (error) {
+    if (!S) toast(error.message);
+    else if (/Failed to fetch|NetworkError|Load failed/i.test(error.message)) toast("انقطع الاتصال بالسيرفر — تأكد أنه ما زال يعمل.");
+    else toast(error.message);
+  }
+}
+
+// ── الأحداث ────────────────────────────────────────────────
+
+for (const key of FIELDS) $("set-" + key).addEventListener("input", queueSaveSettings);
+for (const button of document.querySelectorAll("[data-preset]")) {
+  button.addEventListener("click", () => {
+    const preset = PRESETS[button.dataset.preset];
+    for (const key of FIELDS) $("set-" + key).value = preset[key];
+    queueSaveSettings();
+  });
+}
+$("session-change").addEventListener("click", () => { sessionEditing = true; renderSession(); $("session-input").focus(); });
+$("session-cancel").addEventListener("click", () => { sessionEditing = false; $("session-input").value = ""; renderSession(); });
+$("session-save").addEventListener("click", async () => {
+  const value = $("session-input").value.trim();
+  if (!value) { toast("الصق قيمة sessionid أولاً."); return; }
+  if (await act("/api/session", { sessionid: value })) {
+    sessionEditing = false; $("session-input").value = ""; lists = null; listsVersion = -1;
+    for (const set of Object.values(selected)) set.clear();
+    renderSession(); toast("تم حفظ الجلسة.");
+  }
+});
+$("scan-start").addEventListener("click", () => act("/api/scan"));
+$("scan-cancel").addEventListener("click", () => act("/api/scan/cancel"));
+$("job-stop").addEventListener("click", () => act("/api/stop"));
+$("job-resume").addEventListener("click", () => act("/api/resume"));
+$("job-dismiss").addEventListener("click", () => act("/api/dismiss"));
+$("search").addEventListener("input", () => { shown = PAGE; renderLists(); });
+$("suspect-only").addEventListener("change", () => { shown = PAGE; renderLists(); });
+$("more").addEventListener("click", () => { shown += PAGE; renderLists(); });
+$("select-all").addEventListener("click", () => {
+  for (const user of filtered()) if (!lists.whitelist.has(user.id)) selected[tab].add(user.id);
+  renderLists();
+});
+$("select-none").addEventListener("click", () => { selected[tab].clear(); renderLists(); });
+$("go").addEventListener("click", () => {
+  const picked = selected[tab].size;
+  const meta = TABS[tab];
+  const settings = readSettings();
+  const { seconds } = pace(settings, picked);
+  $("confirm-title").textContent = meta.verb + " " + accounts(picked) + "؟";
+  $("confirm-text").textContent = meta.mode === "remove"
+    ? "سيُحذف المحدَّدون من قائمة متابعيك تلقائياً. لا يصلهم إشعار، ولا يُتراجع عن الحذف إلا إذا تابعوك من جديد."
+    : "ستُلغى متابعتك للحسابات المحدَّدة تلقائياً.";
+  $("confirm-speed").textContent = "الفترة بين كل حساب: " + duration(settings.delay) + " · المدة التقريبية: " +
+    duration(seconds) + " · يمكنك الإيقاف في أي لحظة.";
+  $("confirm").showModal();
+});
+$("confirm-no").addEventListener("click", () => $("confirm").close());
+$("confirm-yes").addEventListener("click", async () => {
+  $("confirm").close();
+  const ids = [...selected[tab]];
+  if (await act("/api/start", { mode: TABS[tab].mode, ids })) { selected[tab].clear(); window.scrollTo({ top: 0, behavior: "smooth" }); }
+});
+
+tick();
+setInterval(tick, 1500);
+setInterval(() => { if (S && S.job && S.job.status === "running") renderJob(); }, 500);
+</script>
+</body>
+</html>

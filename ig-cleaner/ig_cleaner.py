@@ -1,29 +1,26 @@
 """
-🧹 تصفية متابعي Instagram — لحساب مالك البوت فقط
-================================================
-وضعان:
-  • unfollow ← إلغاء متابعة الحسابات التي تتابعها ولا تتابعك.
-  • remove   ← حذف المتابعين المشتبه بأنهم وهميون من قائمة متابعيك.
+🧹 منطق تصفية متابعي Instagram — مستقل عن أي واجهة
+==================================================
+عميل Instagram (نفس طلبات موقع instagram.com بجلسة حسابك)، حدود السرعة، وحلقة التنفيذ.
+الواجهة والسيرفر المحلي في ‎server.py‎ و ‎ui.html‎.
 
-هذا الملف مستقل تماماً عن تيليجرام: عميل Instagram، تصنيف الحسابات، حدود
-الحماية، وحلقة التنفيذ. الواجهة (الأزرار والرسائل) في ‎main.py‎ و ‎keyboards.py‎.
+عمليتان:
+  • unfollow ← إلغاء متابعة حساب تتابعه.
+  • remove   ← حذف حساب من قائمة متابعيك.
 
-⚠️ لا توجد واجهة رسمية (API) لإلغاء المتابعة أو حذف متابع، لذلك نستخدم نفس نقاط
-الاتصال التي يستخدمها موقع instagram.com بجلسة دخول المالك. الأتمتة مخالفة لشروط
-Instagram؛ الحدود هنا تقلّل الخطر ولا تلغيه:
-  • طلب واحد فقط في كل لحظة، وتأخير عشوائي بين العمليات واستراحات طويلة دورية.
-  • حد أقصى للعمليات في الساعة وفي اليوم (نافذة متحركة تُحفظ بين مرات التشغيل).
+⚠️ لا توجد واجهة رسمية (API) لهاتين العمليتين، والأتمتة مخالفة لشروط Instagram.
+السرعة تحددها أنت من الواجهة؛ ما لا يتغير:
+  • طلب واحد فقط في كل لحظة.
   • توقف فوري عند أي إشارة من Instagram (429، ‎feedback_required‎، ‎checkpoint‎...)
-    مع فترة تهدئة إجبارية — لا إعادة محاولة ولا التفاف على التحذير.
+    مع فترة تهدئة — لا إعادة محاولة ولا التفاف على التحذير.
+  • أول عمليتين يُتأكد منهما فعلياً، فلا تُحسب عمليات لم تتم.
 """
 
 from __future__ import annotations
 
 import asyncio
-import html
 import json
 import logging
-import math
 import random
 import re
 import time
@@ -33,8 +30,6 @@ from typing import Any
 from urllib.parse import unquote
 
 import httpx
-
-import config
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +48,6 @@ _USER_AGENT = (
 _PATH_LIST = "/api/v1/friendships/{viewer}/{kind}/"  # kind = followers | following
 _PATH_UNFOLLOW = "/api/v1/friendships/destroy/{user}/"
 _PATH_REMOVE_FOLLOWER = "/api/v1/web/friendships/{user}/remove_follower/"
-_PATH_PROFILE = "/api/v1/users/web_profile_info/"
 
 # صورة الحساب الافتراضية (بدون صورة) تظهر بأحد هذين المعرّفين داخل رابط الصورة
 _DEFAULT_PIC_IDS = (
@@ -64,22 +58,25 @@ _DEFAULT_PIC_IDS = (
 MODE_UNFOLLOW = "unfollow"
 MODE_REMOVE = "remove"
 MODES = (MODE_UNFOLLOW, MODE_REMOVE)
+# القائمة التي تُنفَّذ عليها كل عملية
+MODE_LIST = {MODE_UNFOLLOW: "following", MODE_REMOVE: "followers"}
 
 # حالات العملية
 STATUS_RUNNING = "running"
 STATUS_DONE = "done"
-STATUS_STOPPED = "stopped"  # أوقفها المالك
+STATUS_STOPPED = "stopped"  # أوقفتها أنت (أو أُغلق السيرفر) — يمكن إكمالها
 STATUS_BLOCKED = "blocked"  # Instagram طلب التوقف
 STATUS_SESSION = "session"  # الجلسة غير صالحة
 STATUS_FAILED = "failed"  # أخطاء متتالية غير مفهومة
 
 # أسباب الانتظار أثناء التنفيذ
-WAIT_QUOTA = "quota"
-WAIT_BURST = "burst"
+WAIT_DELAY = "delay"  # الفترة العادية بين حسابين
+WAIT_BURST = "burst"  # الاستراحة الطويلة
+WAIT_QUOTA = "quota"  # بلغ الحد في الساعة أو اليوم
 
 
 # ═══════════════════════════════════════════════════════════
-# 🚨 الأخطاء — نص كل خطأ يُعرض للمالك كما هو
+# 🚨 الأخطاء — نص كل خطأ يُعرض في الواجهة كما هو (نص عادي)
 # ═══════════════════════════════════════════════════════════
 
 
@@ -108,19 +105,46 @@ class NetworkError(CleanerError):
 
 
 # ═══════════════════════════════════════════════════════════
-# 🛡️ حدود الحماية
+# ⚙️ الإعدادات والحدود
 # ═══════════════════════════════════════════════════════════
+
+# الإعدادات التي تتحكم بها من الواجهة: (الافتراضي، الأدنى، الأعلى)
+SETTINGS_SPEC: dict[str, tuple[int, int, int]] = {
+    "delay": (20, 3, 3600),  # الفترة بين كل حساب وحساب (ثوانٍ)
+    "burst": (10, 0, 1000),  # استراحة طويلة بعد كل N حساب (0 = بلا استراحات)
+    "pause": (300, 0, 7200),  # مدة الاستراحة الطويلة (ثوانٍ)
+    "hourly": (60, 0, 10000),  # أقصى عدد عمليات في الساعة (0 = بلا حد)
+    "daily": (150, 0, 100000),  # أقصى عدد عمليات كل 24 ساعة (0 = بلا حد)
+}
+JITTER = 0.25  # كل فترة انتظار تزيد عشوائياً حتى 25% حتى لا تكون الطلبات بإيقاع آلي ثابت
+
+
+def default_settings() -> dict[str, int]:
+    return {key: spec[0] for key, spec in SETTINGS_SPEC.items()}
+
+
+def clean_settings(raw: Any) -> dict[str, int]:
+    """تنظيف إعدادات قادمة من الواجهة أو من الملف: أرقام صحيحة ضمن المدى المسموح."""
+    source = raw if isinstance(raw, dict) else {}
+    cleaned = {}
+    for key, (default, low, high) in SETTINGS_SPEC.items():
+        try:
+            value = int(float(source.get(key, default)))
+        except (TypeError, ValueError):
+            value = default
+        cleaned[key] = min(max(value, low), high)
+    return cleaned
 
 
 @dataclass(frozen=True)
 class Limits:
-    """كل أزمنة الانتظار بالثواني. القيم القابلة للتعديل تُقرأ من ‎config.py‎."""
+    """كل أزمنة الانتظار بالثواني. حد = 0 أو استراحة = 0 ← معطّل."""
 
-    action_delay: tuple[float, float] = (30.0, 75.0)  # بين كل عمليتين
-    burst_size: tuple[int, int] = (8, 12)  # عدد العمليات قبل الاستراحة الطويلة
-    burst_pause: tuple[float, float] = (300.0, 600.0)  # مدة الاستراحة الطويلة
-    hourly_cap: int = 30
-    daily_cap: int = 120
+    action_delay: tuple[float, float] = (20.0, 25.0)  # بين كل عمليتين
+    burst_size: int = 10  # عدد العمليات قبل الاستراحة الطويلة
+    burst_pause: tuple[float, float] = (300.0, 375.0)
+    hourly_cap: int = 60
+    daily_cap: int = 150
     max_failures: int = 3  # أخطاء متتالية توقف العملية
     block_cooldown: float = 24 * 3600.0  # تهدئة بعد تحذير صريح من Instagram
     throttle_cooldown: float = 30 * 60.0  # تهدئة بعد خنق أثناء الفحص
@@ -131,26 +155,18 @@ class Limits:
     scan_retries: int = 3
     scan_retry_pause: float = 30.0
     max_list: int = 20000  # أقصى عدد حسابات يُقرأ من كل قائمة
-    # الفحص الأدق (طلب إضافي لكل حساب)
-    deep_limit: int = 40
-    deep_delay: tuple[float, float] = (4.0, 8.0)
 
     @classmethod
-    def from_config(cls) -> Limits:
+    def from_settings(cls, settings: dict[str, int]) -> Limits:
+        values = clean_settings(settings)
+        delay, pause = float(values["delay"]), float(values["pause"])
         return cls(
-            action_delay=config.IG_CLEAN_ACTION_DELAY,
-            burst_size=config.IG_CLEAN_BURST_SIZE,
-            burst_pause=config.IG_CLEAN_BURST_PAUSE,
-            hourly_cap=config.IG_CLEAN_HOURLY_CAP,
-            daily_cap=config.IG_CLEAN_DAILY_CAP,
+            action_delay=(delay, delay * (1 + JITTER)),
+            burst_size=values["burst"] if pause > 0 else 0,
+            burst_pause=(pause, pause * (1 + JITTER)),
+            hourly_cap=values["hourly"],
+            daily_cap=values["daily"],
         )
-
-    @property
-    def seconds_per_action(self) -> float:
-        """متوسط زمن العملية الواحدة (للتقدير فقط)."""
-        delay = sum(self.action_delay) / 2
-        pause_share = (sum(self.burst_pause) / 2) / (sum(self.burst_size) / 2)
-        return max(delay + pause_share, 3600.0 / self.hourly_cap)
 
 
 def prune_log(log: list[float], now: float) -> None:
@@ -168,21 +184,13 @@ def quota_wait(log: list[float], now: float, limits: Limits) -> float:
     prune_log(log, now)
     wait = 0.0
     for window, cap in ((3600.0, limits.hourly_cap), (86400.0, limits.daily_cap)):
+        if cap <= 0:
+            continue
         recent = sorted(ts for ts in log if now - ts < window)
         if len(recent) >= cap:
             # تُفتح خانة عندما تخرج العملية رقم (العدد − الحد) من النافذة
             wait = max(wait, recent[len(recent) - cap] + window - now)
     return max(wait, 0.0)
-
-
-def estimate_seconds(count: int, limits: Limits) -> float:
-    """تقدير مدة تنفيذ عدد من العمليات مع مراعاة الحد اليومي."""
-    if count <= 0:
-        return 0.0
-    full_days, rest = divmod(count, limits.daily_cap)
-    if rest == 0:
-        full_days, rest = full_days - 1, limits.daily_cap
-    return full_days * 86400.0 + rest * limits.seconds_per_action
 
 
 # ═══════════════════════════════════════════════════════════
@@ -201,12 +209,14 @@ _DTSG_RES = (
 _REVISION_RE = re.compile(r'"client_revision":(\d+)')
 _CSRF_RE = re.compile(r'"csrf_token":"([^"]+)"')
 
+_SESSION_HINT = "أضف جلسة جديدة من «الجلسة» في الواجهة."
+
 
 def viewer_id_from_session(sessionid: str) -> str:
     """رقم الحساب هو الجزء الأول من ‎sessionid‎ (‎123456%3Aabc...‎)."""
     viewer_id = unquote(sessionid or "").split(":", 1)[0]
     if not viewer_id.isdigit():
-        raise SessionError("🔐 صيغة <code>sessionid</code> غير صحيحة — انسخ قيمة الكوكي كاملة كما هي.")
+        raise SessionError("صيغة sessionid غير صحيحة — انسخ قيمة الكوكي كاملة كما هي.")
     return viewer_id
 
 
@@ -236,19 +246,19 @@ def _load_json(text: str) -> Any:
 
 
 def _error_detail(data: dict) -> str:
-    """نص الخطأ القادم من Instagram مختصراً ومُهرَّباً (يُعرض داخل رسائل HTML) — لا يحتوي بيانات دخول."""
+    """نص الخطأ القادم من Instagram مختصراً — لا يحتوي بيانات دخول."""
     keys = ("message", "error_type", "error_title", "errors", "error", "errorSummary")
     parts = [str(data[key]) for key in keys if data.get(key)]
     if data.get("checkpoint_url") or data.get("lock"):
         parts.append("checkpoint")
-    return html.escape(" ".join(parts)[:200], quote=False)
+    return " ".join(parts)[:200]
 
 
 def parse_api_response(status: int, location: str, text: str) -> dict:
     """تحويل رد Instagram إلى بيانات، أو رفع الخطأ المناسب."""
     if 300 <= status < 400:
         if "/accounts/login" in location:
-            raise SessionError("🔐 انتهت جلسة Instagram (تحويل لصفحة الدخول) — حدّث السر <code>IG_CLEAN_SESSIONID</code>.")
+            raise SessionError(f"انتهت جلسة Instagram (تحويل لصفحة الدخول). {_SESSION_HINT}")
         if "challenge" in location or "checkpoint" in location:
             raise BlockedError("Instagram يطلب تحققاً من الحساب (checkpoint) — افتح التطبيق وأكمل التحقق.")
         raise ApiError(f"تحويل غير متوقع (HTTP {status}).")
@@ -257,13 +267,13 @@ def parse_api_response(status: int, location: str, text: str) -> dict:
     detail = _error_detail(data) if isinstance(data, dict) else ""
     if isinstance(data, dict):
         if _SESSION_RE.search(detail):
-            raise SessionError("🔐 جلسة Instagram غير صالحة أو منتهية — حدّث السر <code>IG_CLEAN_SESSIONID</code>.")
+            raise SessionError(f"جلسة Instagram غير صالحة أو منتهية. {_SESSION_HINT}")
         if data.get("spam") is True or _BLOCK_RE.search(detail):
             raise BlockedError(f"Instagram طلب التوقف: {detail or 'spam'}")
     if status == 429:
         raise BlockedError("Instagram طلب التوقف: تجاوز حد الطلبات (HTTP 429).")
     if status == 401:
-        raise SessionError("🔐 Instagram رفض الجلسة (HTTP 401) — حدّث السر <code>IG_CLEAN_SESSIONID</code>.")
+        raise SessionError(f"Instagram رفض الجلسة (HTTP 401). {_SESSION_HINT}")
     if status >= 400:
         raise ApiError(f"HTTP {status}: {detail or 'رد غير متوقع'}")
     if not isinstance(data, dict):
@@ -313,19 +323,17 @@ def slim_user(raw: Any) -> dict | None:
 
 
 # ═══════════════════════════════════════════════════════════
-# 👻 تصنيف الحسابات
+# 👻 إشارات الحساب الوهمي (للفلترة في الواجهة فقط — القرار لك)
 # ═══════════════════════════════════════════════════════════
 
-# وزن كل إشارة — المجموع هو «درجة الاشتباه»
-_SIGNAL_WEIGHTS = {"nopic": 2, "digits": 1, "noname": 1, "noposts": 2, "massfollow": 2, "active": -2}
-LIST_SCORE = 2  # أقل درجة ليظهر الحساب في قائمة المشتبه بهم
-PRESELECT_SCORE = 4  # من هذه الدرجة يُحدَّد الحساب تلقائياً (والمالك يراجع قبل التنفيذ)
+_SIGNAL_WEIGHTS = {"nopic": 2, "digits": 1, "noname": 1}
+SUSPECT_SCORE = 3  # من هذه الدرجة يظهر الحساب تحت فلتر «المشتبه بهم»
 
 _MANY_DIGITS_RE = re.compile(r"\d{4,}")
 
 
 def fake_signals(user: dict) -> list[str]:
-    """إشارات الاشتباه بأن الحساب وهمي. تقديرية — لذلك يراجع المالك القائمة قبل التنفيذ."""
+    """إشارات تقديرية من بيانات القائمة نفسها: بدون صورة، يوزر كثير الأرقام، بدون اسم."""
     signals = []
     username = user["username"]
     if user.get("nopic"):
@@ -335,57 +343,11 @@ def fake_signals(user: dict) -> list[str]:
         signals.append("digits")
     if not user.get("name"):
         signals.append("noname")
-    counts = user.get("counts")
-    if counts:
-        posts, followers, following = counts.get("posts"), counts.get("followers"), counts.get("following")
-        mass = following is not None and followers is not None and following >= 1000 and followers * 10 <= following
-        if posts == 0:
-            signals.append("noposts")
-        if mass:
-            signals.append("massfollow")
-        if posts is not None and posts >= 3 and not mass:
-            signals.append("active")  # ينشر ونسبته طبيعية ← غالباً حساب حقيقي
     return signals
 
 
 def fake_score(signals: list[str]) -> int:
     return sum(_SIGNAL_WEIGHTS[name] for name in signals)
-
-
-def unfollow_candidates(followers: dict[str, dict], following: dict[str, dict], whitelist: set[str]) -> list[dict]:
-    """من تتابعهم ولا يتابعونك (بترتيب قائمة المتابَعين)."""
-    return [
-        {**user, "signals": [], "score": 0}
-        for user_id, user in following.items()
-        if user_id not in followers and user_id not in whitelist
-    ]
-
-
-def fake_candidates(followers: dict[str, dict], following: dict[str, dict], whitelist: set[str]) -> list[dict]:
-    """متابعون مشتبه بأنهم وهميون — نستثني الموثّقين ومن تتابعهم أنت والمستثنين."""
-    candidates = []
-    for user_id, user in followers.items():
-        if user_id in following or user_id in whitelist or user["verified"]:
-            continue
-        signals = fake_signals(user)
-        score = fake_score(signals)
-        if score >= LIST_SCORE:
-            candidates.append({**user, "signals": signals, "score": score})
-    candidates.sort(key=lambda item: -item["score"])
-    return candidates
-
-
-def default_selection(mode: str, candidates: list[dict]) -> set[str]:
-    """التحديد المبدئي: في إلغاء المتابعة الكل عدا الموثّقين، وفي الحذف أصحاب الدرجة العالية فقط."""
-    if mode == MODE_UNFOLLOW:
-        return {item["id"] for item in candidates if not item["verified"]}
-    return {item["id"] for item in candidates if item["score"] >= PRESELECT_SCORE}
-
-
-def rescore(candidate: dict) -> None:
-    """إعادة حساب الإشارات والدرجة بعد جلب أرقام الحساب (الفحص الأدق)."""
-    candidate["signals"] = fake_signals(candidate)
-    candidate["score"] = fake_score(candidate["signals"])
 
 
 # ═══════════════════════════════════════════════════════════
@@ -397,13 +359,13 @@ ScanProgress = Callable[[str, int], Awaitable[None]]
 
 
 class InstagramClient:
-    """عميل بجلسة المالك. كل الطلبات تمرّ من قفل واحد — لا طلبات متزامنة أبداً."""
+    """عميل بجلسة حسابك. كل الطلبات تمرّ من قفل واحد — لا طلبات متزامنة أبداً."""
 
     TOKENS_MAX_AGE = 3600.0
 
     def __init__(self, sessionid: str, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         if not sessionid:
-            raise SessionError("🔐 لم تُضف جلسة Instagram بعد (السر <code>IG_CLEAN_SESSIONID</code>).")
+            raise SessionError("لم تُضف جلسة Instagram بعد.")
         self.viewer_id = viewer_id_from_session(sessionid)
         cookies = httpx.Cookies()
         cookies.set("sessionid", sessionid, domain=".instagram.com")
@@ -479,8 +441,8 @@ class InstagramClient:
         tokens = tokens_from_html(page)
         if tokens is None:
             raise SessionError(
-                "🔐 لم يتعرّف Instagram على الجلسة (الصفحة لا تحتوي رموز حساب مسجّل الدخول).\n"
-                "الجلسة منتهية، أو أن Instagram أبطلها لأنها استُخدمت من خادم — حدّث السر <code>IG_CLEAN_SESSIONID</code>."
+                "لم يتعرّف Instagram على الجلسة (الصفحة لا تحتوي رموز حساب مسجّل الدخول) — "
+                f"الجلسة منتهية أو أُبطلت. {_SESSION_HINT}"
             )
         csrf = self._cookie("csrftoken")
         if not csrf:
@@ -489,7 +451,7 @@ class InstagramClient:
             if csrf:
                 self._http.cookies.set("csrftoken", csrf, domain=".instagram.com")
         if not csrf:
-            raise SessionError("🔐 لم يرسل Instagram رمز الحماية (csrftoken) — الجلسة غير صالحة على الأرجح.")
+            raise SessionError(f"لم يرسل Instagram رمز الحماية (csrftoken) — الجلسة غير صالحة على الأرجح. {_SESSION_HINT}")
         self._tokens, self._tokens_at, self._csrf = tokens, time.monotonic(), csrf
 
     async def _api_get(self, path: str, params: dict[str, str]) -> dict:
@@ -567,18 +529,6 @@ class InstagramClient:
             raise ApiError("رد غير متوقع عند التأكد من العملية.")
         return any(isinstance(user, dict) and user.get("username") == username for user in users)
 
-    async def profile_counts(self, username: str) -> dict | None:
-        """أرقام حساب (منشورات/متابِعون/متابَعون) للفحص الأدق."""
-        data = await self._api_get(_PATH_PROFILE, {"username": username})
-        user = (data.get("data") or {}).get("user")
-        if not isinstance(user, dict):
-            return None
-        return {
-            "posts": (user.get("edge_owner_to_timeline_media") or {}).get("count"),
-            "followers": (user.get("edge_followed_by") or {}).get("count"),
-            "following": (user.get("edge_follow") or {}).get("count"),
-        }
-
     # ── العمليات ─────────────────────────────────────────────
 
     async def _confirm_gone(self, kind: str, user: dict, sleep: Sleep) -> None:
@@ -621,13 +571,13 @@ class InstagramClient:
 
 
 # ═══════════════════════════════════════════════════════════
-# 💾 الحالة المحفوظة (داخل bot_data — تبقى بين مرات التشغيل)
+# 💾 الحالة المحفوظة (تبقى بين مرات التشغيل)
 # ═══════════════════════════════════════════════════════════
 
 
-def get_state(bot_data: dict) -> dict:
-    """حالة التصفية: سجل العمليات (للحدود)، الاستثناءات، العملية الجارية، وفترة التهدئة."""
-    state = bot_data.setdefault("ig_cleaner", {})
+def get_state(container: dict) -> dict:
+    """حالة التصفية: سجل العمليات (للحدود)، الاستثناءات، العملية الحالية، وفترة التهدئة."""
+    state = container.setdefault("ig_cleaner", {})
     state.setdefault("log", [])
     state.setdefault("whitelist", set())
     state.setdefault("job", None)
@@ -636,26 +586,25 @@ def get_state(bot_data: dict) -> dict:
     return state
 
 
-def new_job(mode: str, targets: list[dict], chat_id: int, now: float) -> dict:
+def new_job(mode: str, targets: list[dict], now: float) -> dict:
     return {
         "mode": mode,
         "queue": [{"id": item["id"], "username": item["username"]} for item in targets],
         "total": len(targets),
         "done": 0,
         "failed": [],
+        "events": [],  # آخر العمليات: {"u": اليوزر, "ok": نجحت؟}
         "status": STATUS_RUNNING,
         "last": None,
         "error": None,
         "wait_until": None,
         "wait_reason": None,
-        "chat_id": chat_id,
-        "message_id": None,
         "started": now,
     }
 
 
 def register_block(state: dict, error: CleanerError, limits: Limits, now: float) -> None:
-    """تسجيل فترة التهدئة الإجبارية بعد تحذير أو خنق من Instagram."""
+    """تسجيل فترة التهدئة بعد تحذير أو خنق من Instagram."""
     if isinstance(error, BlockedError):
         cooldown = limits.block_cooldown
     elif isinstance(error, ThrottledError):
@@ -679,38 +628,41 @@ async def run_job(
     limits: Limits,
     *,
     notify: Notify | None = None,
+    on_success: Callable[[dict], None] | None = None,
     warmup: bool = False,
     sleep: Sleep = asyncio.sleep,
     clock: Callable[[], float] = time.time,
     rng: Any = random,
 ) -> None:
-    """تنفيذ العملية المحفوظة في ‎state["job"]‎ حساباً حساباً ضمن حدود الحماية.
+    """تنفيذ العملية المحفوظة في ‎state["job"]‎ حساباً حساباً بالسرعة المحددة.
 
-    الحالة تُحدَّث بعد كل عملية، فإن أُعيد تشغيل البوت تُستأنف من حيث توقفت
-    (‎warmup=True‎ ← انتظار عادي قبل أول عملية بعد الاستئناف).
+    الحالة تُحدَّث بعد كل عملية (و‎notify‎ يُستدعى لحفظها)، فيمكن إكمالها بعد إيقاف أو إغلاق.
+    ‎warmup=True‎ ← انتظار الفترة العادية قبل أول عملية (عند الإكمال بعد توقف).
     """
     job = state["job"]
     act = client.unfollow if job["mode"] == MODE_UNFOLLOW else client.remove_follower
-    burst_left = rng.randint(*limits.burst_size)
+    since_pause = 0
     failures = 0
-
-    async def tell() -> None:
-        if notify:
-            await notify(job)
 
     async def wait(seconds: float, reason: str) -> None:
         job["wait_until"], job["wait_reason"] = clock() + seconds, reason
-        await tell()
+        if notify:
+            await notify(job)
         await sleep(seconds)
         job["wait_until"], job["wait_reason"] = None, None
 
+    def record(target: dict, ok: bool) -> None:
+        job["queue"].pop(0)
+        job["last"] = target["username"]
+        job["events"] = (job["events"] + [{"u": target["username"], "ok": ok}])[-60:]
+
     if warmup:
-        await sleep(rng.uniform(*limits.action_delay))
+        await wait(rng.uniform(*limits.action_delay), WAIT_DELAY)
 
     while job["queue"] and job["status"] == STATUS_RUNNING:
         quota = quota_wait(state["log"], clock(), limits)
         if quota > 0:
-            await wait(quota + rng.uniform(5.0, 60.0), WAIT_QUOTA)
+            await wait(quota + rng.uniform(1.0, 10.0), WAIT_QUOTA)
             continue
 
         target = job["queue"][0]
@@ -732,64 +684,30 @@ async def run_job(
             job["error"] = str(exc)
             if attempted:
                 # لا نعيد المحاولة على نفس الحساب: لا نعرف إن وصل الطلب أم لا
-                job["queue"].pop(0)
-                job["failed"] = (job["failed"] + [target["username"]])[-50:]
-                job["last"] = target["username"]
+                record(target, False)
+                job["failed"] = (job["failed"] + [target["username"]])[-100:]
             if failures >= limits.max_failures:
                 job["status"] = STATUS_FAILED
                 break
         else:
-            job["queue"].pop(0)
+            record(target, True)
             job["done"] += 1
-            job["last"] = target["username"]
             job["error"] = None
             failures = 0
+            if on_success:
+                on_success(target)
 
         if not job["queue"]:
             break
-        burst_left -= 1
-        if burst_left <= 0:
-            burst_left = rng.randint(*limits.burst_size)
+        since_pause += 1
+        if limits.burst_size > 0 and since_pause >= limits.burst_size:
+            since_pause = 0
             await wait(rng.uniform(*limits.burst_pause), WAIT_BURST)
         else:
-            await tell()
-            await sleep(rng.uniform(*limits.action_delay))
+            await wait(rng.uniform(*limits.action_delay), WAIT_DELAY)
 
     if job["status"] == STATUS_RUNNING and not job["queue"]:
         job["status"] = STATUS_DONE
     job["wait_until"], job["wait_reason"] = None, None
-    await tell()
-
-
-async def deep_check(
-    client: InstagramClient,
-    candidates: list[dict],
-    limits: Limits,
-    *,
-    on_progress: Callable[[int, int], Awaitable[None]] | None = None,
-    sleep: Sleep = asyncio.sleep,
-    rng: Any = random,
-) -> int:
-    """الفحص الأدق: جلب أرقام أعلى المشتبه بهم (طلب لكل حساب) وإعادة حساب درجاتهم.
-
-    تُرجع عدد الحسابات التي فُحصت. أي تحذير من Instagram يُرفع للمستدعي ليوقف كل شيء.
-    """
-    targets = [item for item in candidates if "counts" not in item][: limits.deep_limit]
-    for index, candidate in enumerate(targets, 1):
-        counts = await client.profile_counts(candidate["username"])
-        if counts:
-            candidate["counts"] = counts
-            rescore(candidate)
-        if on_progress:
-            await on_progress(index, len(targets))
-        if index < len(targets):
-            await sleep(rng.uniform(*limits.deep_delay))
-    return len(targets)
-
-
-def format_eta(seconds: float) -> tuple[int, int, int]:
-    """تقسيم المدة إلى (أيام، ساعات، دقائق) مع تقريب الدقائق للأعلى."""
-    minutes = max(1, math.ceil(seconds / 60))
-    hours, minutes = divmod(minutes, 60)
-    days, hours = divmod(hours, 24)
-    return days, hours, minutes
+    if notify:
+        await notify(job)

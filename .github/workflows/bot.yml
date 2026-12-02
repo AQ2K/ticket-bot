@@ -41,8 +41,6 @@ jobs:
       BRAVE_API_KEY: ${{ secrets.BRAVE_API_KEY }}
       # جلسة Instagram لتحميل الستوريات (اختيارية — من حساب ثانوي)
       INSTAGRAM_SESSIONID: ${{ secrets.INSTAGRAM_SESSIONID }}
-      # جلسة حساب المالك لتصفية متابعيه (اختيارية — تُستخدم بأمر المالك فقط، من /clean)
-      IG_CLEAN_SESSIONID: ${{ secrets.IG_CLEAN_SESSIONID }}
       BOT_RUNTIME_SECONDS: "20700" # 5 ساعات و45 دقيقة
       PYTHONUNBUFFERED: "1"
     steps:
