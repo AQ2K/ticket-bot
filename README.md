@@ -177,6 +177,8 @@ python server.py          # أو: python server.py --demo للتجربة بحس�
 
 التفاصيل والتحذيرات في [`ig-cleaner/README.md`](ig-cleaner/README.md).
 
+**ولتويتر (X):** أداة بنفس الطريقة لحساب X في مجلد [`x-cleaner/`](x-cleaner/README.md) — تصفية المتابعين ومعلومات الحسابات داخل x.com، مع تاريخ إنشاء الحساب العلني.
+
 ---
 
 ## ⚙️ الإعدادات (`config.py`)
