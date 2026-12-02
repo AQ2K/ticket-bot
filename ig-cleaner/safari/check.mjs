@@ -13,8 +13,9 @@ const { chromium, devices } = createRequire(import.meta.url)("playwright");
 const here = dirname(fileURLToPath(import.meta.url));
 const shots = process.argv[2];
 const bookmarklet = readFileSync(join(here, "dist", "bookmarklet.txt"), "utf8").trim();
-const shortcut = readFileSync(join(here, "dist", "shortcut.txt"), "utf8");
-const toolCode = decodeURIComponent(bookmarklet.slice("javascript:".length));
+const toolCode = readFileSync(join(here, "dist", "tool.txt"), "utf8");
+const loaderCode = decodeURIComponent(bookmarklet.slice("javascript:".length));
+assert.ok(bookmarklet.length < 3000 && !/[ #\n]/.test(bookmarklet), "عنوان الإشارة قصير وبلا محارف يفسدها المتصفح");
 
 const CSP = "default-src 'self' blob:; script-src 'self' blob: 'nonce-testnonce' 'wasm-unsafe-eval'; style-src 'self' data: blob: 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:";
 const HOME = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Instagram</title></head>
@@ -94,34 +95,53 @@ const setSpeed = async (values) => {
     await $(`[data-set=${key}]`).blur();
   }
 };
-const open = async (code) => {
+const watchCsp = () => page.evaluate(() => document.addEventListener("securitypolicyviolation", (e) => console.error("CSP violation: " + e.violatedDirective + " " + e.blockedURI)));
+// بعد أول لصق يكون كود الأداة محفوظاً، فالمحمّل (ما تحمله الإشارة المرجعية) يشغّله مباشرة
+const open = async () => {
   await page.goto("https://www.instagram.com/");
-  await page.evaluate(() => document.addEventListener("securitypolicyviolation", (e) => console.error("CSP violation: " + e.violatedDirective + " " + e.blockedURI)));
-  await page.evaluate(code);
+  await watchCsp();
+  await page.evaluate(loaderCode);
   await $("[data-act=scan]").waitFor();
 };
 const step = (text) => console.log("✓ " + text);
 
-// 1) خارج instagram.com لا تفعل الأداة شيئاً غير تنبيه
+// 1) خارج instagram.com لا تفعل الأداة ولا المحمّل شيئاً غير تنبيه
 await page.goto("about:blank");
 const dialogs = [];
 page.on("dialog", (dialog) => { dialogs.push(dialog.message()); dialog.dismiss(); });
 await page.evaluate(toolCode);
-assert.equal(dialogs.length, 1);
-assert.equal(await page.evaluate(() => Boolean(window.__igCleaner)), false);
+await page.evaluate(loaderCode);
+assert.equal(dialogs.length, 2);
+assert.equal(await page.evaluate(() => Boolean(window.__igCleaner) || Boolean(document.getElementById("igc-paste"))), false);
 step("خارج Instagram: تنبيه فقط");
 
-// 2) نسخة الاختصار (تنتهي بـ completion) ثم نسخة الإشارة المرجعية
+// 2) الاختصارات: نفس الكود يستدعي completion إن وُجدت، ولا يتعطل إن لم توجد
 await page.goto("https://www.instagram.com/");
-assert.equal(await page.evaluate(`(() => { let called = 0; const completion = () => { called += 1; }; ${shortcut}; return called; })()`), 1);
+assert.equal(await page.evaluate(`(() => { let called = 0; const completion = () => { called += 1; }; ${toolCode}; return called; })()`), 1);
 await $("[data-act=scan]").waitFor();
-step("نسخة الاختصار تعمل وتستدعي completion");
-await open(toolCode);
-assert.match(await $(".chip").first().textContent(), /حساب رقم 111/);
-await page.evaluate(toolCode); // تشغيل ثانٍ لا يكرر الواجهة
-assert.equal(await page.evaluate(() => document.querySelectorAll("#ig-cleaner-root").length), 1);
+step("طريقة الاختصارات: الكود يعمل ويستدعي completion");
 
-// 3) الفحص
+// 3) الإشارة المرجعية: المحمّل القصير يطلب لصق الكود مرة واحدة ثم يشغّله بعنوان blob: (المسموح في CSP)
+await page.goto("https://www.instagram.com/");
+await watchCsp();
+await page.evaluate(loaderCode);
+await $("#igc-paste textarea").fill("hello");
+await $("#igc-paste button").first().click();
+assert.equal(dialogs.length, 3, "نص ليس كود الأداة يُرفض");
+assert.equal(await page.evaluate(() => localStorage.getItem("igCleaner.code")), null);
+await $("#igc-paste textarea").fill(toolCode);
+await $("#igc-paste button").first().click();
+await $("[data-act=scan]").waitFor();
+assert.equal(await $("#igc-paste").count(), 0);
+assert.equal(await page.evaluate(() => localStorage.getItem("igCleaner.code").length), toolCode.trim().length);
+await open();
+assert.equal(await $("#igc-paste").count(), 0, "المرة الثانية بلا لصق");
+assert.match(await $(".chip").first().textContent(), /حساب رقم 111/);
+await page.evaluate(loaderCode); // ضغطة ثانية على الإشارة لا تكرر الواجهة
+assert.equal(await page.evaluate(() => document.querySelectorAll("#ig-cleaner-root").length), 1);
+step("طريقة الإشارة: لصق مرة واحدة ثم تشغيل مباشر");
+
+// 4) الفحص
 await $("[data-act=scan]").click();
 await $("[data-card=lists]").waitFor({ timeout: 60000 });
 assert.deepEqual(await $("[data-tab]").allTextContents(), ["أتابعهم ولا يتابعوني (31)", "كل متابعيني (20)", "كل من أتابعهم (37)"]);
@@ -161,7 +181,7 @@ step(`تنفيذ ${stoppedAt} ثم إيقاف — الطلب بنفس حقول �
 
 // 5) إعادة تحميل الصفحة: العملية محفوظة ولا تكمل وحدها، ثم «إكمال الباقي»
 const postsBefore = fake.requests.filter((r) => r.method === "POST").length;
-await open(toolCode);
+await open();
 assert.match(await $("[data-card=job] h2").textContent(), /متوقفة/);
 assert.equal(await $("[data-act=resume]").textContent(), `▶️ إكمال الباقي (${30 - stoppedAt})`);
 assert.equal(await $("[data-set=delay]").inputValue(), "3");
@@ -200,6 +220,10 @@ await page.waitForTimeout(4500);
 assert.equal(fake.requests.filter((r) => r.method === "POST").length, postsAtBlock, "لا طلب بعد التحذير");
 step("تحذير Instagram: توقف فوري وتهدئة بلا أي طلب");
 if (shots) await page.screenshot({ path: join(shots, "safari-blocked.png") });
+
+// زر التحديث يمسح الكود المحفوظ فيطلب المحمّل لصقه من جديد
+await $("main > p button").click();
+assert.equal(await page.evaluate(() => localStorage.getItem("igCleaner.code")), null);
 
 assert.equal(fake.maxInflight, 1, "طلب واحد فقط في كل لحظة");
 assert.deepEqual(problems, []);

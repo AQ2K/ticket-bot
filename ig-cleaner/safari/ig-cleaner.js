@@ -900,7 +900,19 @@
       el("header", { class: "wrap" },
         el("h1", null, "🧹 تصفية المتابعين"), ui.account,
         el("button", { class: "ghost", "aria-label": "إخفاء الأداة", onclick: hide }, "✕ إخفاء")),
-      el("main", { class: "wrap" }, ui.cooldown, speedCard, scanCard, ui.jobCard, ui.listsCard),
+      el("main", { class: "wrap" }, ui.cooldown, speedCard, scanCard, ui.jobCard, ui.listsCard,
+        el("p", { class: "small muted", style: "text-align:center" },
+          el("button", {
+            class: "ghost small",
+            onclick: () => {
+              try {
+                localStorage.removeItem("igCleaner.code");
+              } catch (error) {
+                // لا تخزين — لا شيء يُمسح
+              }
+              toast("تم. عند ضغط الإشارة في المرة القادمة ستطلب لصق الكود الجديد.");
+            },
+          }, "🔄 تحديث كود الأداة (لمن يستخدم الإشارة المرجعية)"))),
       ui.actionbar, ui.confirm, ui.toast);
     ui.fab = el("button", { class: "fab", hidden: true, "aria-label": "إظهار أداة التصفية", onclick: show }, "🧹");
     root.append(ui.app, ui.fab);

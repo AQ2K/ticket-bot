@@ -26,7 +26,7 @@
 
 ### الطريقة الأولى: تطبيق الاختصارات (الأضمن)
 
-1. انسخ محتوى [`safari/dist/shortcut.txt`](safari/dist/shortcut.txt) كاملاً.
+1. انسخ محتوى [`safari/dist/tool.txt`](safari/dist/tool.txt) كاملاً (كود الأداة).
 2. تطبيق **الاختصارات** ← **+** ← «إضافة إجراء» ← ابحث عن `JavaScript` ← **تشغيل JavaScript على صفحة ويب** (Run JavaScript on Web Page).
 3. احذف الكود الموجود في مربع الإجراء والصق ما نسخته، وسمِّ الاختصار «تصفية المتابعين»، وتأكد أن **إظهار في صفحة المشاركة** مفعّل.
 4. الإعدادات ← الاختصارات ← متقدم ← فعّل **السماح بتشغيل السكربتات** (Allow Running Scripts).
@@ -34,12 +34,17 @@
 
 ### الطريقة الثانية: إشارة مرجعية (خطوات أقل)
 
-1. انسخ محتوى [`safari/dist/bookmarklet.txt`](safari/dist/bookmarklet.txt) كاملاً (يبدأ بـ `javascript:`).
-2. في سفاري: احفظ أي صفحة كإشارة مرجعية ← الإشارات المرجعية ← تحرير ← اختر الإشارة ← امسح العنوان والصق الكود.
-3. افتح `instagram.com` مسجّلاً الدخول ← اضغط الإشارة.
+حقل عنوان الإشارة في سفاري لا يحتمل لصق كود الأداة كاملاً (سفاري يخرج من شاشة التعديل)، لذلك الإشارة تحمل **محمّلاً قصيراً** فقط، وكود الأداة يُلصق مرة واحدة داخل الصفحة:
+
+1. انسخ محتوى [`safari/dist/bookmarklet.txt`](safari/dist/bookmarklet.txt) (قصير، يبدأ بـ `javascript:`).
+2. في سفاري: احفظ أي صفحة كإشارة مرجعية ← الإشارات المرجعية ← تحرير ← اختر الإشارة ← امسح العنوان والصق الكود القصير.
+3. انسخ محتوى [`safari/dist/tool.txt`](safari/dist/tool.txt) (كود الأداة).
+4. افتح `instagram.com` مسجّلاً الدخول ← اضغط الإشارة ← الصق كود الأداة في المربع الذي يظهر ← «تشغيل».
+
+اللصق مرة واحدة: المحمّل يحفظ الكود في `localStorage`، وبعدها ضغطة الإشارة تفتح الأداة مباشرة. زر «🔄 تحديث كود الأداة» أسفل الأداة يمسح الكود المحفوظ ليُلصق إصدار أحدث.
 
 > قد يمنع سفاري تشغيل الإشارات المرجعية على صفحة Instagram (سياسة أمان الصفحة) — إن ضغطتها ولم يظهر شيء فاستخدم الطريقة الأولى.
-> على الكمبيوتر يمكن أيضاً لصق محتوى `safari/ig-cleaner.js` في Console المتصفح وأنت على instagram.com.
+> على الكمبيوتر يمكن أيضاً لصق محتوى `safari/dist/tool.txt` في Console المتصفح وأنت على instagram.com.
 
 ### ما يختلف عن السيرفر المحلي
 
@@ -53,7 +58,7 @@
 ```bash
 cd ig-cleaner/safari
 npm install terser playwright
-node build.mjs      # يولّد dist/bookmarklet.txt و dist/shortcut.txt من ig-cleaner.js
+node build.mjs      # يولّد dist/tool.txt من ig-cleaner.js و dist/bookmarklet.txt من loader.js
 node check.mjs      # يفحص النسخة في Chromium بمقاس آيفون على Instagram وهمي بسياسة أمان صارمة
 ```
 
@@ -158,7 +163,7 @@ ig-cleaner/
 ├── demo.py            # Instagram وهمي لوضع التجربة والاختبارات
 ├── requirements.txt
 ├── tests/             # pip install pytest && pytest tests
-└── safari/            # 📱 نسخة المتصفح (آيفون): ig-cleaner.js + build.mjs + check.mjs + dist/
+└── safari/            # 📱 نسخة المتصفح (آيفون): ig-cleaner.js + loader.js + build.mjs + check.mjs + dist/
 ```
 
 </div>

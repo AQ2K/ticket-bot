@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// 🔧 بناء نسختي التثبيت من ig-cleaner.js:
-//   dist/bookmarklet.txt ← عنوان «javascript:» يُلصق في عنوان إشارة مرجعية في سفاري
-//   dist/shortcut.txt    ← كود لإجراء «تشغيل JavaScript على صفحة ويب» في تطبيق الاختصارات
+// 🔧 بناء ملفي التثبيت:
+//   dist/tool.txt        ← كود الأداة كاملاً (من ig-cleaner.js): يُلصق في إجراء «تشغيل JavaScript على صفحة ويب»
+//                          في تطبيق الاختصارات، أو في مربع المحمّل، أو في Console المتصفح
+//   dist/bookmarklet.txt ← عنوان «javascript:» قصير (من loader.js) يُلصق في عنوان إشارة مرجعية في سفاري
 // التشغيل:  npm install terser && node build.mjs     (terser للتصغير فقط — لا يدخل في الناتج شيء غير كود الأداة)
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,17 +12,20 @@ import { fileURLToPath } from "node:url";
 const { minify } = createRequire(import.meta.url)("terser");
 
 const here = dirname(fileURLToPath(import.meta.url));
+const options = { compress: { passes: 2 }, mangle: true, format: { comments: false, ascii_only: false } };
 const source = readFileSync(join(here, "ig-cleaner.js"), "utf8");
-const { code } = await minify(source, { compress: { passes: 2 }, mangle: true, format: { comments: false, ascii_only: false } });
+const { code } = await minify(source, options);
+const loader = (await minify(readFileSync(join(here, "loader.js"), "utf8"), options)).code;
 
 // في عنوان javascript: نرمّز ما قد يفسده المتصفح فقط (% # والمسافات وما شابه)، ونترك العربية كما هي ليبقى العنوان قصيراً
 const SAFE = /[A-Za-z0-9\-_.!~*'();\/?:@&=+$,\[\]]/;
 const encode = (text) => [...text].map((ch) => (ch.charCodeAt(0) > 127 || SAFE.test(ch) ? ch : encodeURIComponent(ch))).join("");
 
-const bookmarklet = "javascript:" + encode(code + ";void 0");
-const shortcut = code + "\ncompletion();\n";
+const bookmarklet = "javascript:" + encode(loader + ";void 0");
+// تطبيق الاختصارات ينتظر استدعاء completion()؛ في غيره الدالة غير موجودة فيُتجاوز السطر
+const tool = code + '\ntypeof completion==="function"&&completion();\n';
 
 mkdirSync(join(here, "dist"), { recursive: true });
 writeFileSync(join(here, "dist", "bookmarklet.txt"), bookmarklet + "\n");
-writeFileSync(join(here, "dist", "shortcut.txt"), shortcut);
-console.log(`source ${source.length} chars → minified ${code.length} → bookmarklet ${bookmarklet.length} chars`);
+writeFileSync(join(here, "dist", "tool.txt"), tool);
+console.log(`tool: source ${source.length} chars → ${tool.length} · bookmarklet (loader): ${bookmarklet.length} chars`);
