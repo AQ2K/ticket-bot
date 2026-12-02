@@ -173,6 +173,8 @@ pip install httpx
 python server.py          # أو: python server.py --demo للتجربة بحسابات وهمية
 ```
 
+**على الآيفون بدون كمبيوتر:** نسخة تعمل داخل سفاري على صفحة Instagram نفسها (اختصار أو إشارة مرجعية) — الخطوات في نفس الملف.
+
 التفاصيل والتحذيرات في [`ig-cleaner/README.md`](ig-cleaner/README.md).
 
 ---
