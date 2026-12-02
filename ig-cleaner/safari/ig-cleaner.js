@@ -24,7 +24,7 @@
   // ═══════════════ الثوابت ═══════════════
 
   // رقم البناء يظهر أسفل الأداة وفي رسائل الخطأ — ليُعرف من لقطة الشاشة أي نسخة تعمل
-  const VERSION = 6;
+  const VERSION = 8;
   const APP_ID = "936619743392459";
   const ASBD_ID = "359341";
   // مسارات غير موثّقة وقد يغيّرها Instagram — إن توقفت العمليات بخطأ «نقطة الاتصال تغيّرت» فحدّثها هنا
@@ -554,6 +554,10 @@
 
   // ═══════════════ معلومات الحسابات والوسائط (قراءة فقط) ═══════════════
 
+  // بيانات تواصل عامة ينشرها الحساب نفسه (أعمال/مبدع) — لا بيانات خاصة
+  const joinPhone = (code, number) => [code ? "+" + String(code).replace(/^\+/, "") : "", String(number || "").trim()].filter(Boolean).join(" ").trim();
+  const joinAddr = (...parts) => parts.map((part) => String(part || "").trim()).filter(Boolean).join("، ");
+
   function profileFromInfo(user) {
     const hd = user.hd_profile_pic_url_info && user.hd_profile_pic_url_info.url;
     const status = user.friendship_status || {};
@@ -573,6 +577,11 @@
       link: String(user.external_url || ""),
       iFollow: Boolean(status.following),
       followsMe: Boolean(status.followed_by),
+      businessEmail: String(user.public_email || ""),
+      businessPhone: joinPhone(user.public_phone_country_code, user.contact_phone_number || user.public_phone_number),
+      address: joinAddr(user.address_street, user.city_name, user.zip_code),
+      isBusiness: Boolean(user.is_business),
+      isPro: Boolean(user.is_professional_account),
     };
   }
 
@@ -594,6 +603,11 @@
       link: String(user.external_url || ""),
       iFollow: Boolean(user.followed_by_viewer),
       followsMe: Boolean(user.follows_viewer),
+      businessEmail: String(user.business_email || user.public_email || ""),
+      businessPhone: joinPhone(user.public_phone_country_code, user.business_phone_number || user.public_phone_number),
+      address: joinAddr(user.address_street, user.city_name, user.zip),
+      isBusiness: Boolean(user.is_business_account || user.is_business),
+      isPro: Boolean(user.is_professional_account),
     };
   }
 
@@ -1769,8 +1783,10 @@
     ui.heroPic = picture;
     ui.heroName.textContent = me ? (me.name || "@" + me.username) + (me.verified ? " ✓" : "") : "حسابك";
     ui.heroUser.textContent = me ? "@" + me.username : viewerId() ? "رقم الحساب " + viewerId() : LOGIN_HINT;
-    ui.heroBio.hidden = !(me && me.bio);
-    ui.heroBio.textContent = me ? me.bio : "";
+    // أثناء التهدئة لا يُرسل أي طلب، فلا صورة ولا أرقام بعد — نقول ذلك بدل بطاقة فارغة بلا تفسير
+    const waiting = !me && cooldownLeft() > 0;
+    ui.heroBio.hidden = !(waiting || (me && me.bio));
+    ui.heroBio.textContent = waiting ? "تظهر صورتك واسمك وأرقامك هنا بعد انتهاء فترة التهدئة." : me ? me.bio : "";
     const scanned = scan.status === "done" && scan.followersComplete && scan.followingComplete;
     const figures = [
       [me ? me.posts : undefined, "منشور"],
@@ -1953,6 +1969,42 @@
     renderTop();
   }
 
+  function copyBtn(text) {
+    return el("button", {
+      class: "ghost small", "aria-label": "نسخ",
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast("نُسخ.");
+        } catch (error) {
+          toast("تعذّر النسخ في هذا المتصفح.");
+        }
+      },
+    }, "نسخ");
+  }
+
+  /** معلومات أوسع من بيانات الحساب العلنية نفسها: رقمه، نوعه، وما نشره من تواصل، + روابط أرشيف وبحث. */
+  function osintBlock(profile) {
+    const type = profile.isBusiness ? "حساب أعمال" : profile.isPro ? "حساب إبداعي" : "حساب شخصي";
+    const line = (label, value, copyable) => el("div", { class: "logrow" },
+      el("span", { class: "muted", style: "min-width:84px;flex:none" }, label),
+      el("span", { class: "grow", style: "word-break:break-word;direction:ltr;unicode-bidi:plaintext" }, value || "—"),
+      copyable && value ? copyBtn(value) : null);
+    const archive = "https://web.archive.org/web/*/https://www.instagram.com/" + encodeURIComponent(profile.username) + "/";
+    const search = "https://www.google.com/search?q=" + encodeURIComponent("instagram " + profile.username);
+    return el("div", { class: "stack", style: "width:100%;border-top:1px solid var(--line);padding-top:10px;text-align:start", "data-osint": "1" },
+      el("h3", null, "🔎 معلومات أوسع"),
+      line("رقم الحساب", profile.id, true),
+      line("النوع", type + (profile.category ? " · " + profile.category : "")),
+      line("بريد عام", profile.businessEmail || "لم ينشره الحساب", Boolean(profile.businessEmail)),
+      line("رقم عام", profile.businessPhone || "لم ينشره الحساب", Boolean(profile.businessPhone)),
+      profile.address ? line("العنوان", profile.address) : null,
+      el("div", { class: "row" },
+        el("a", { class: "btn", href: archive, target: "_blank", rel: "noopener noreferrer" }, "🕰️ الأرشيف"),
+        el("a", { class: "btn", href: search, target: "_blank", rel: "noopener noreferrer" }, "🔎 بحث Google")),
+      el("p", { class: "small muted" }, "البريد والرقم يظهران فقط إذا نشرهما الحساب نفسه (أعمال/مبدع). تاريخ الإنشاء تجده في «نبذة عن هذا الحساب» داخل تطبيق Instagram. لا تُكشف بيانات خاصة لم ينشرها صاحب الحساب."));
+  }
+
   function profileCard(profile) {
     const facts = [
       profile.verified && el("span", { class: "tag ver" }, "موثّق"),
@@ -1970,6 +2022,7 @@
       el("div", { class: "hero-counts", style: "width:100%" },
         ...[[profile.posts, "منشور"], [profile.followers, "متابِع"], [profile.following, "يتابع"]].map(([value, label]) => el("div", null, el("b", null, stat(value)), el("span", null, label)))),
       profile.link ? el("a", { class: "small", href: profile.link, target: "_blank", rel: "noopener noreferrer", style: "color:var(--accent);word-break:break-all" }, profile.link) : null,
+      osintBlock(profile),
       el("div", { class: "row", style: "justify-content:center" },
         storiesButton,
         el("a", { class: "btn", href: profile.picHd || profile.pic, target: "_blank", rel: "noopener noreferrer" }, "🖼️ الصورة كاملة"),
@@ -2051,7 +2104,7 @@
     ui.account.className = "chip bad";
     const cooling = cooldownLeft();
     ui.cooldown.hidden = !cooling;
-    if (cooling) ui.cooldown.textContent = "⛔ فترة تهدئة بعد تحذير من Instagram — الباقي: " + duration(cooling) + ". " + store.blockedReason;
+    ui.cooldown.textContent = cooling ? "⛔ فترة تهدئة بعد تحذير من Instagram — الباقي: " + duration(cooling) + ". " + store.blockedReason : "";
   }
 
   function render() {
@@ -2085,10 +2138,22 @@
   fillSettings();
   (document.body || document.documentElement).append(host);
   setView("home");
+  let coolingShown = cooldownLeft() > 0;
+  let ticks = 0;
   setInterval(() => {
     if (ui.app.hidden) return;
     if (jobRunning()) renderJob();
     if (scan.waitUntil) renderScan();
+    // انتهاء التهدئة (أو بدؤها) يحدّث الشاشة من نفسه: يتفعّل زر الفحص وتُجلب معلومات الحساب دون إعادة تشغيل الأداة
+    const cooling = cooldownLeft() > 0;
+    ticks += 1;
+    if (cooling !== coolingShown) {
+      coolingShown = cooling;
+      render();
+      if (!cooling) loadMe(false);
+    } else if (cooling && ticks % 20 === 0) {
+      renderTop();
+    }
   }, 500);
   loadMe(false);
 

@@ -82,6 +82,7 @@ async function handle(route) {
     const username = url.searchParams.get("username");
     if (username === "me.account") return json(route, 200, { status: "ok", data: { user: webProfile(person(111, "me.account")) } });
     if (username === "locked.one") return json(route, 200, { status: "ok", data: { user: webProfile(person(900, "locked.one"), { is_private: true, followed_by_viewer: false }) } });
+    if (username === "daily.news") return json(route, 200, { status: "ok", data: { user: webProfile(person(300, "daily.news", { is_verified: true }), { is_business_account: true, category_name: "أخبار", business_email: "news@example.com", public_phone_country_code: "966", business_phone_number: "500000000", address_street: "طريق الملك", city_name: "الرياض" }) } });
     const found = [...fake.following, ...fake.followers].find((u) => u.username === username);
     return found ? json(route, 200, { status: "ok", data: { user: webProfile(found) } }) : json(route, 404, { status: "fail", message: "not found" });
   }
@@ -121,6 +122,8 @@ await context.addCookies(
   })),
 );
 const page = await context.newPage();
+// التنقل في المتصفح الحقيقي يُلغي طلبات الصفحة السابقة؛ نحاكي ذلك حتى لا يختلط عدّاد الطلبات بين صفحتين
+page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) fake.inflight = 0; });
 const problems = [];
 page.on("pageerror", (error) => problems.push("pageerror: " + error.message));
 page.on("console", (message) => {
@@ -377,6 +380,15 @@ assert.match(card, /موثّق/);
 assert.match(card, /تتابعه/);
 assert.match(card, /1,234/);
 assert.match(card, /سطر <b>ثانٍ<\/b>/, "نبذة الحساب تُعرض كنص لا كـ HTML");
+const osint = await $("[data-osint]").textContent();
+assert.match(osint, /رقم الحساب.*300/s, "رقم الحساب يظهر");
+assert.match(osint, /حساب أعمال · أخبار/);
+assert.match(osint, /news@example\.com/, "البريد العام المنشور يظهر");
+assert.match(osint, /\+966 500000000/, "الرقم العام المنشور يظهر");
+assert.match(osint, /طريق الملك، الرياض/);
+assert.match(osint, /لا تُكشف بيانات خاصة/);
+const archiveHref = await $("[data-osint] a").first().getAttribute("href");
+assert.equal(archiveHref, "https://web.archive.org/web/*/https://www.instagram.com/daily.news/");
 assert.equal(await $("[data-tool=profile] b").count(), 3, "لا وسوم محقونة من النبذة");
 assert.equal(await $("[data-tool=profile] .av img").getAttribute("src"), `${CDN}/avatar-300-hd.jpg`);
 await $("[data-act=stories]").click();
@@ -407,6 +419,13 @@ await $("[data-tool=input]").fill("https://www.instagram.com/stories/locked.one/
 await $("[data-act=tool]").click();
 await $("[data-tool=message]").filter({ hasText: "الحساب خاص ولا تتابعه" }).waitFor();
 assert.equal(fake.requests.filter((r) => r.path === "/api/v1/feed/reels_media/").length, 1, "لا طلب ستوريات لحساب خاص لا تتابعه");
+await $("[data-tool=input]").fill("fan.0");
+await $("[data-act=tool]").click();
+await $("[data-tool=profile]").waitFor();
+const plain = await $("[data-osint]").textContent();
+assert.match(plain, /حساب شخصي/);
+assert.match(plain, /بريد عام.*لم ينشره الحساب/s, "حساب عادي: لا بريد عام");
+assert.match(plain, /رقم عام.*لم ينشره الحساب/s, "حساب عادي: لا رقم عام");
 await $("[data-tool=input]").fill("ليس يوزر!");
 await $("[data-act=tool]").click();
 await $("[data-tool=message]").filter({ hasText: "لم أفهم المدخل" }).waitFor();
@@ -492,6 +511,16 @@ await page.waitForTimeout(300);
 assert.equal(infoCalls(), infoAtCooldown, "لا جلب لمعلومات الحساب أثناء التهدئة");
 assert.match(await $(".hero-user").textContent(), /رقم الحساب 111/);
 step("ترحيل التهدئة القديمة: 24 ساعة ← ساعة");
+
+// 22) انتهاء التهدئة والأداة مفتوحة ← يتفعّل الفحص وتُجلب معلومات الحساب من نفسها
+await fresh(null, { blockedUntil: Date.now() / 1000 + 2, blockedReason: "Instagram طلب التمهّل: تجاوز حد الطلبات (HTTP 429)." , blockedKind: "scan" });
+assert.equal(await cooldownNote.count(), 1);
+assert.equal(await $("[data-act=scan]").isDisabled(), true);
+assert.match(await $(".hero-bio").textContent(), /بعد انتهاء فترة التهدئة/);
+await $(".hero-user").filter({ hasText: "@me.account" }).waitFor({ timeout: 10000 });
+assert.equal(await cooldownNote.count(), 0);
+assert.equal(await $("[data-act=scan]").isDisabled(), false);
+step("انتهاء التهدئة: الشاشة تتحدث وحدها");
 
 assert.equal(fake.maxInflight, 1, "طلب واحد فقط في كل لحظة");
 assert.deepEqual(problems, []);
