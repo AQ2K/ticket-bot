@@ -24,7 +24,7 @@
   // ═══════════════ الثوابت ═══════════════
 
   // رقم البناء يظهر أسفل الأداة وفي رسائل الخطأ — ليُعرف من لقطة الشاشة أي نسخة تعمل
-  const VERSION = 3;
+  const VERSION = 4;
   const APP_ID = "936619743392459";
   const ASBD_ID = "359341";
   // مسارات غير موثّقة وقد يغيّرها Instagram — إن توقفت العمليات بخطأ «نقطة الاتصال تغيّرت» فحدّثها هنا
@@ -110,6 +110,7 @@
       job,
       blockedUntil: Number(raw.blockedUntil) || 0,
       blockedReason: String(raw.blockedReason || ""),
+      background: raw.background !== false,
     };
   }
 
@@ -438,7 +439,7 @@
       if (!next || String(next) === maxId || !data.users.length) return { users, complete: true };
       if (users.size >= MAX_LIST) return { users, complete: false };
       maxId = String(next);
-      await sleep(pages % 15 === 0 ? rand(10, 20) : rand(1.5, 3.5), signal);
+      await sleep(pages % 20 === 0 ? rand(4, 7) : rand(0.8, 1.6), signal);
     }
   }
 
@@ -494,6 +495,57 @@
     store.blockedUntil = Math.max(store.blockedUntil, now() + cooldown);
     store.blockedReason = error.message;
   }
+
+  // ═══════════════ الاستمرار في الخلفية (تجريبي) ═══════════════
+
+  // iOS يعلّق صفحات سفاري عند قفل الشاشة أو الخروج من التطبيق، إلا الصفحة التي تشغّل صوتاً.
+  // لذلك نشغّل أثناء التنفيذ فقط مقطعاً صامتاً مكرراً. يبدأ من ضغطة «ابدأ» نفسها لأن المتصفح لا يسمح بغير ذلك.
+  const keepAlive = {
+    audio: null,
+    start() {
+      if (!store.background) return;
+      try {
+        if (!this.audio) {
+          const samples = 8000;
+          const bytes = new Uint8Array(44 + samples);
+          const view = new DataView(bytes.buffer);
+          const text = (offset, value) => {
+            for (let i = 0; i < value.length; i += 1) bytes[offset + i] = value.charCodeAt(i);
+          };
+          // ملف WAV من ثانية واحدة: 8 بت، قناة واحدة، 8000 عيّنة — والقيمة 128 هي الصمت
+          text(0, "RIFF");
+          view.setUint32(4, 36 + samples, true);
+          text(8, "WAVEfmt ");
+          view.setUint32(16, 16, true);
+          view.setUint16(20, 1, true);
+          view.setUint16(22, 1, true);
+          view.setUint32(24, 8000, true);
+          view.setUint32(28, 8000, true);
+          view.setUint16(32, 1, true);
+          view.setUint16(34, 8, true);
+          text(36, "data");
+          view.setUint32(40, samples, true);
+          bytes.fill(128, 44);
+          this.audio = new Audio(URL.createObjectURL(new Blob([bytes], { type: "audio/wav" })));
+          this.audio.loop = true;
+          this.audio.setAttribute("playsinline", "");
+        }
+        const playing = this.audio.play();
+        if (playing && playing.catch) playing.catch(() => undefined);
+        if (navigator.mediaSession && window.MediaMetadata) {
+          navigator.mediaSession.metadata = new MediaMetadata({ title: "تصفية المتابعين — جارية", artist: "Instagram" });
+        }
+      } catch (error) {
+        // غير مدعوم هنا — تبقى الأداة تعمل ما دامت الصفحة مفتوحة
+      }
+    },
+    stop() {
+      if (this.audio) this.audio.pause();
+    },
+    active() {
+      return Boolean(this.audio && !this.audio.paused);
+    },
+  };
 
   // ═══════════════ الحالة في الذاكرة ═══════════════
 
@@ -560,6 +612,7 @@
       status: "running", last: null, error: null, waitUntil: null, waitReason: null,
     };
     save();
+    keepAlive.start();
     runJob(false);
   }
 
@@ -569,6 +622,7 @@
     job.status = "running";
     job.error = null;
     save();
+    keepAlive.start();
     runJob(true);
   }
 
@@ -580,6 +634,7 @@
     job.waitUntil = null;
     job.waitReason = null;
     if (jobAbort) jobAbort.abort();
+    keepAlive.stop();
     save();
     render();
   }
@@ -677,7 +732,10 @@
     }
     job.waitUntil = null;
     job.waitReason = null;
-    if (jobAbort === controller) jobAbort = null;
+    if (jobAbort === controller) {
+      jobAbort = null;
+      keepAlive.stop();
+    }
     if (lists) Object.assign(scan, { following: lists.following.size, followers: lists.followers.size });
     save();
     render();
@@ -841,11 +899,22 @@
           fillSettings();
         },
       }, label));
+    ui.background = el("input", {
+      type: "checkbox", "data-set": "background",
+      onchange: () => {
+        store.background = ui.background.checked;
+        save();
+        if (!store.background) keepAlive.stop();
+        else if (jobRunning()) keepAlive.start();
+      },
+    });
+    ui.background.checked = store.background;
     const speedCard = el("section", { class: "card" },
       el("h2", null, "⏱️ السرعة"),
       el("div", { class: "row", style: "margin-bottom:10px" }, ...ui.presets),
       el("div", { class: "speed" }, el("label", null, "الفترة بين كل حساب وحساب", numberInput("delay"), "ثانية")),
       ui.speedSummary,
+      el("label", { class: "row small", style: "margin-top:10px" }, ui.background, "الاستمرار عند قفل الشاشة أو الخروج من سفاري (تجريبي)"),
       el("details", null,
         el("summary", null, "خيارات أكثر: الاستراحات والحدود"),
         el("div", { class: "speed", style: "margin-top:10px" },
@@ -884,7 +953,7 @@
       ui.jobTitle,
       el("div", { class: "stats" }, el("span", null, ui.jobDone, el("span", { class: "muted" }, " من "), ui.jobTotal), ui.jobFailedWrap, ui.jobLeftWrap),
       el("div", { class: "bar" }, ui.jobBar), ui.jobWait, ui.jobError, ui.jobEvents,
-      el("p", { class: "small muted", style: "margin-top:10px" }, "أبقِ هذه الصفحة مفتوحة والشاشة مضاءة — إن أغلقت سفاري أو قُفلت الشاشة يتوقف العدّ ثم يكمل عند عودتك."),
+      el("p", { class: "small muted", style: "margin-top:10px" }, "لا تغلق تبويب Instagram. إن توقف العدّ عند قفل الشاشة أو الخروج من سفاري فسيكمل تلقائياً عند عودتك."),
       el("div", { class: "row", style: "margin-top:12px" }, el("span", { class: "grow" }), ui.jobDismiss, ui.jobResume, ui.jobStop));
 
     ui.tabs = el("div", { class: "tabs" });
@@ -1232,5 +1301,5 @@
     if (jobRunning() && !ui.app.hidden) renderJob();
   }, 500);
 
-  window.__igCleaner = { show, hide };
+  window.__igCleaner = { show, hide, background: () => keepAlive.active() };
 })();

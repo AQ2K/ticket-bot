@@ -149,9 +149,9 @@ class Limits:
     block_cooldown: float = 24 * 3600.0  # تهدئة بعد تحذير صريح من Instagram
     throttle_cooldown: float = 30 * 60.0  # تهدئة بعد خنق أثناء الفحص
     # الفحص (قراءة القوائم)
-    scan_delay: tuple[float, float] = (1.5, 3.5)
-    scan_burst_pages: int = 15
-    scan_burst_pause: tuple[float, float] = (10.0, 20.0)
+    scan_delay: tuple[float, float] = (0.8, 1.6)
+    scan_burst_pages: int = 20
+    scan_burst_pause: tuple[float, float] = (4.0, 7.0)
     scan_retries: int = 3
     scan_retry_pause: float = 30.0
     max_list: int = 20000  # أقصى عدد حسابات يُقرأ من كل قائمة

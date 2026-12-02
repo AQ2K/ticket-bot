@@ -17,7 +17,7 @@ const toolCode = readFileSync(join(here, "dist", "tool.txt"), "utf8");
 const loaderCode = decodeURIComponent(bookmarklet.slice("javascript:".length));
 assert.ok(bookmarklet.length < 3000 && !/[ #\n]/.test(bookmarklet), "عنوان الإشارة قصير وبلا محارف يفسدها المتصفح");
 
-const CSP = "default-src 'self' blob:; script-src 'self' blob: 'nonce-testnonce' 'wasm-unsafe-eval'; style-src 'self' data: blob: 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:";
+const CSP = "default-src 'self' blob:; script-src 'self' blob: 'nonce-testnonce' 'wasm-unsafe-eval'; style-src 'self' data: blob: 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:";
 const HOME = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Instagram</title></head>
 <body><h1>Instagram (fake)</h1><script type="application/json">["DTSGInitialData",[],{"token":"DTSG_TOKEN"},258]{"client_revision":1012345678}</script></body></html>`;
 
@@ -166,10 +166,12 @@ await $("[data-act=go]").click();
 await $("[data-act=confirm]").click();
 await waitDone(2);
 assert.match(await $("[data-job=wait]").textContent(), /الحساب التالي بعد/);
+assert.equal(await page.evaluate(() => window.__igCleaner.background()), true, "الصوت الصامت يعمل أثناء التنفيذ");
 assert.equal(await $("[data-set=delay]").isDisabled(), true);
 if (shots) await page.screenshot({ path: join(shots, "safari-job.png") });
 await $("[data-act=stop]").click();
 const stoppedAt = await doneCount();
+assert.equal(await page.evaluate(() => window.__igCleaner.background()), false, "يتوقف الصوت مع توقف التنفيذ");
 assert.equal(fake.following.length, 37 - stoppedAt);
 assert.ok(fake.following.some((u) => u.pk === 100), "الصديق المتبادل لم يُمس");
 const post = fake.requests.find((r) => r.method === "POST");
@@ -199,7 +201,7 @@ await $("[data-card=job] button.ghost").click();
 await $("[data-act=scan]").click();
 await $("[data-card=lists]").waitFor({ timeout: 60000 });
 await $("[data-tab=followers]").click();
-await $("label input[type=checkbox]").check();
+await $(".toolbar label input[type=checkbox]").check();
 assert.equal(await $(".item").count(), 5);
 await $("[data-act=all]").click();
 assert.equal(await $("[data-act=go]").textContent(), "حذف 5 حسابات");
