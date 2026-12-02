@@ -512,15 +512,30 @@ assert.equal(infoCalls(), infoAtCooldown, "لا جلب لمعلومات الحس
 assert.match(await $(".hero-user").textContent(), /رقم الحساب 111/);
 step("ترحيل التهدئة القديمة: 24 ساعة ← ساعة");
 
-// 22) انتهاء التهدئة والأداة مفتوحة ← يتفعّل الفحص وتُجلب معلومات الحساب من نفسها
+// 22) انتهاء التهدئة والأداة مفتوحة ← يتفعّل الفحص ويختفي التنبيه، لكن دون أي طلب تلقائي (حتى لا تتجدد التهدئة)
+const infoAtStart = fake.requests.filter((r) => r.path === "/api/v1/users/111/info/").length;
 await fresh(null, { blockedUntil: Date.now() / 1000 + 2, blockedReason: "Instagram طلب التمهّل: تجاوز حد الطلبات (HTTP 429)." , blockedKind: "scan" });
 assert.equal(await cooldownNote.count(), 1);
 assert.equal(await $("[data-act=scan]").isDisabled(), true);
 assert.match(await $(".hero-bio").textContent(), /بعد انتهاء فترة التهدئة/);
+await page.waitForFunction(() => document.querySelector("#ig-cleaner-root").shadowRoot.querySelector("[data-act=scan]").disabled === false, null, { timeout: 10000 });
+assert.equal(await cooldownNote.count(), 0);
+assert.match(await $(".hero-bio").textContent(), /اضغط زر ⟳/);
+await page.waitForTimeout(600);
+assert.equal(fake.requests.filter((r) => r.path === "/api/v1/users/111/info/").length, infoAtStart, "لا طلب تلقائي لحظة انتهاء التهدئة");
+// الزر ⟳ يجلب المعلومات عند طلب المستخدم
+await $("[data-act=me]").click();
 await $(".hero-user").filter({ hasText: "@me.account" }).waitFor({ timeout: 10000 });
+step("انتهاء التهدئة: يتفعّل الفحص بلا طلب تلقائي، والمعلومات بالطلب فقط");
+
+// 23) زر «تخطّي الآن» يُلغي مؤقّت الأداة يدوياً
+await fresh(null, { blockedUntil: Date.now() / 1000 + 3000, blockedReason: "Instagram طلب التمهّل: تجاوز حد الطلبات (HTTP 429)." , blockedKind: "scan" });
+assert.equal(await $("[data-act=scan]").isDisabled(), true);
+await cooldownNote.getByRole("button", { name: "تخطّي الآن" }).click();
 assert.equal(await cooldownNote.count(), 0);
 assert.equal(await $("[data-act=scan]").isDisabled(), false);
-step("انتهاء التهدئة: الشاشة تتحدث وحدها");
+assert.equal(await inTool(() => JSON.parse(localStorage.getItem("igCleaner.v1")).blockedUntil), 0);
+step("زر تخطّي: يُلغي مؤقّت الأداة يدوياً");
 
 assert.equal(fake.maxInflight, 1, "طلب واحد فقط في كل لحظة");
 assert.deepEqual(problems, []);

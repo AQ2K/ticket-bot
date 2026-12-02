@@ -24,7 +24,7 @@
   // ═══════════════ الثوابت ═══════════════
 
   // رقم البناء يظهر أسفل الأداة وفي رسائل الخطأ — ليُعرف من لقطة الشاشة أي نسخة تعمل
-  const VERSION = 8;
+  const VERSION = 9;
   const APP_ID = "936619743392459";
   const ASBD_ID = "359341";
   // مسارات غير موثّقة وقد يغيّرها Instagram — إن توقفت العمليات بخطأ «نقطة الاتصال تغيّرت» فحدّثها هنا
@@ -1785,8 +1785,11 @@
     ui.heroUser.textContent = me ? "@" + me.username : viewerId() ? "رقم الحساب " + viewerId() : LOGIN_HINT;
     // أثناء التهدئة لا يُرسل أي طلب، فلا صورة ولا أرقام بعد — نقول ذلك بدل بطاقة فارغة بلا تفسير
     const waiting = !me && cooldownLeft() > 0;
-    ui.heroBio.hidden = !(waiting || (me && me.bio));
-    ui.heroBio.textContent = waiting ? "تظهر صورتك واسمك وأرقامك هنا بعد انتهاء فترة التهدئة." : me ? me.bio : "";
+    const hint = !me && !waiting && Boolean(viewerId());
+    ui.heroBio.hidden = !(waiting || hint || (me && me.bio));
+    ui.heroBio.textContent = waiting ? "تظهر صورتك واسمك وأرقامك هنا بعد انتهاء فترة التهدئة."
+      : hint ? "اضغط زر ⟳ لعرض صورتك واسمك وأرقامك."
+      : me ? me.bio : "";
     const scanned = scan.status === "done" && scan.followersComplete && scan.followingComplete;
     const figures = [
       [me ? me.posts : undefined, "منشور"],
@@ -2097,6 +2100,14 @@
 
   // ── العرض العام ──
 
+  function clearCooldown() {
+    store.blockedUntil = 0;
+    store.blockedReason = "";
+    save();
+    render();
+    toast("أُلغي مؤقّت الأداة. إن كان Instagram ما زال يحدّ الطلبات فسيرجع التحذير فوراً — لا تكرر المحاولة بسرعة فذلك يطيل التقييد.");
+  }
+
   function renderTop() {
     const viewer = viewerId();
     ui.account.hidden = Boolean(viewer);
@@ -2104,7 +2115,10 @@
     ui.account.className = "chip bad";
     const cooling = cooldownLeft();
     ui.cooldown.hidden = !cooling;
-    ui.cooldown.textContent = cooling ? "⛔ فترة تهدئة بعد تحذير من Instagram — الباقي: " + duration(cooling) + ". " + store.blockedReason : "";
+    ui.cooldown.replaceChildren(...(cooling ? [
+      el("span", { class: "grow" }, "⛔ فترة تهدئة (مؤقّت الأداة) — الباقي: " + duration(cooling) + ". " + store.blockedReason),
+      el("button", { class: "ghost small", style: "color:inherit;flex:none", onclick: clearCooldown }, "تخطّي الآن"),
+    ] : []));
   }
 
   function render() {
@@ -2144,13 +2158,13 @@
     if (ui.app.hidden) return;
     if (jobRunning()) renderJob();
     if (scan.waitUntil) renderScan();
-    // انتهاء التهدئة (أو بدؤها) يحدّث الشاشة من نفسه: يتفعّل زر الفحص وتُجلب معلومات الحساب دون إعادة تشغيل الأداة
+    // انتهاء التهدئة يحدّث الشاشة من نفسه (يتفعّل زر الفحص ويختفي التنبيه) لكن دون أي طلب تلقائي:
+    // لو طلبنا تلقائياً لحظة انتهائها وInstagram ما زال يحدّ الطلبات لتجدّدت التهدئة بلا نهاية.
     const cooling = cooldownLeft() > 0;
     ticks += 1;
     if (cooling !== coolingShown) {
       coolingShown = cooling;
       render();
-      if (!cooling) loadMe(false);
     } else if (cooling && ticks % 20 === 0) {
       renderTop();
     }
