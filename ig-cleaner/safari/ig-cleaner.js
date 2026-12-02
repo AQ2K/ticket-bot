@@ -24,7 +24,7 @@
   // ═══════════════ الثوابت ═══════════════
 
   // رقم البناء يظهر أسفل الأداة وفي رسائل الخطأ — ليُعرف من لقطة الشاشة أي نسخة تعمل
-  const VERSION = 4;
+  const VERSION = 5;
   const APP_ID = "936619743392459";
   const ASBD_ID = "359341";
   // مسارات غير موثّقة وقد يغيّرها Instagram — إن توقفت العمليات بخطأ «نقطة الاتصال تغيّرت» فحدّثها هنا
@@ -45,6 +45,13 @@
   const JITTER = 0.25;
   const BLOCK_COOLDOWN = 24 * 3600;
   const THROTTLE_COOLDOWN = 30 * 60;
+  // حد القراءة أثناء الفحص (429) أخف من حظر الإجراء: ننتظر ونكمل، وإن تكرر فتهدئة ساعة لا يوماً
+  const SCAN_COOLDOWN = 60 * 60;
+  // window.__igCleanerTest يُستخدم في الفحص الآلي فقط لتقصير الانتظار
+  const TEST = window.__igCleanerTest || {};
+  const SCAN_BACKOFF = TEST.scanBackoff || [60, 120, 240];
+  const SCAN_DELAY = TEST.scanDelay || [1.5, 3.5];
+  const SCAN_PAUSE = TEST.scanPause || [10, 20];
   const MAX_FAILURES = 3;
   const MAX_LIST = 20000;
   const PAGE = 200;
@@ -63,6 +70,7 @@
   class CleanerError extends Error {}
   class SessionError extends CleanerError {}
   class BlockedError extends CleanerError {}
+  class RateLimitError extends BlockedError {}
   class ThrottledError extends CleanerError {}
   class ApiError extends CleanerError {}
   class NetworkError extends CleanerError {}
@@ -108,10 +116,18 @@
       whitelist: new Set((raw.whitelist || []).map(String)),
       log: (raw.log || []).filter((ts) => typeof ts === "number"),
       job,
-      blockedUntil: Number(raw.blockedUntil) || 0,
+      blockedUntil: migrateBlock(raw, job),
       blockedReason: String(raw.blockedReason || ""),
+      blockedKind: String(raw.blockedKind || "action"),
       background: raw.background !== false,
     };
+  }
+
+  /** الإصدارات قبل 5 فرضت 24 ساعة حتى على حد القراءة أثناء الفحص — نقصّرها إلى ساعة من وقت حدوثها. */
+  function migrateBlock(raw, job) {
+    const until = Number(raw.blockedUntil) || 0;
+    const fromScan = !raw.blockedKind && !(job && job.status === "blocked") && /429/.test(String(raw.blockedReason || ""));
+    return fromScan ? Math.min(until, until - BLOCK_COOLDOWN + SCAN_COOLDOWN) : until;
   }
 
   const store = loadStore();
@@ -167,7 +183,8 @@
   // ═══════════════ طلبات Instagram (نفس طلبات الموقع، بجلسة المتصفح) ═══════════════
 
   const SESSION_RE = /login_required|not[ _]logged[ _]in|user_not_logged/i;
-  const BLOCK_RE = /feedback_required|checkpoint|challenge|action_blocked|try again later|rate limit|wait a few minutes|spam/i;
+  const BLOCK_RE = /feedback_required|checkpoint|challenge|action_blocked|spam/i;
+  const RATE_RE = /try again later|rate limit|wait a few minutes/i;
 
   function cookie(name) {
     const match = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
@@ -226,7 +243,9 @@
     const detail = isObject ? errorDetail(data) : "";
     if (isObject && SESSION_RE.test(detail)) throw new SessionError("Instagram لا يرى تسجيل دخول صالحاً. " + LOGIN_HINT);
     if (isObject && (data.spam === true || BLOCK_RE.test(detail))) throw new BlockedError("Instagram طلب التوقف: " + (detail || "spam"));
-    if (status === 429) throw new BlockedError("Instagram طلب التوقف: تجاوز حد الطلبات (HTTP 429).");
+    if (status === 429 || (isObject && RATE_RE.test(detail))) {
+      throw new RateLimitError("Instagram طلب التمهّل: تجاوز حد الطلبات" + (status === 429 ? " (HTTP 429)" : "") + (detail ? " — " + detail : "") + ".");
+    }
     if (status === 401) throw new SessionError("Instagram رفض الطلب (HTTP 401). " + LOGIN_HINT);
     if (status >= 400) throw new ApiError("HTTP " + status + ": " + (detail || "رد غير متوقع"));
     if (!isObject) throw new ThrottledError("Instagram ردّ بصفحة بدل البيانات (خنق مؤقت، أو أن نقطة الاتصال تغيّرت).");
@@ -408,12 +427,16 @@
     });
   }
 
-  /** قراءة قائمة followers أو following كاملة بتمهّل. تُرجع {users: Map, complete}. */
-  async function fetchList(kind, onProgress, signal) {
-    const users = new Map();
+  /**
+   * قراءة قائمة followers أو following بتمهّل داخل الخريطة users (فيبقى ما قُرئ إن توقفت القراءة).
+   * تُرجع true إن اكتملت القائمة. hooks = {progress(kind, count), wait(seconds)}.
+   */
+  async function fetchList(kind, users, hooks, signal) {
     let maxId = null;
     let pages = 0;
-    let retries = 0;
+    let throttles = 0;
+    let rateLimits = 0;
+    let slow = 1;
     for (;;) {
       const params = { count: "50", search_surface: "follow_list_page" };
       if (maxId) params.max_id = maxId;
@@ -421,25 +444,32 @@
       try {
         data = await request("GET", PATH.list(viewerId(), kind), params);
       } catch (error) {
+        if (error instanceof RateLimitError && rateLimits < SCAN_BACKOFF.length) {
+          // Instagram طلب التمهّل ← ننتظر مدة متصاعدة ثم نكمل من نفس الصفحة، ونبطّئ بقية القراءة
+          slow = 2;
+          await hooks.wait(SCAN_BACKOFF[rateLimits]);
+          rateLimits += 1;
+          continue;
+        }
         // القوائم الطويلة تُخنق أحياناً في منتصفها — ننتظر ثم نكمل، بعدد محاولات محدود
-        if (!(error instanceof ThrottledError) || ++retries > 3) throw error;
-        await sleep(30 * retries, signal);
+        if (!(error instanceof ThrottledError) || ++throttles > 3) throw error;
+        await hooks.wait(30 * throttles);
         continue;
       }
       if (signal.aborted) throw new Cancelled();
-      retries = 0;
+      throttles = 0;
       if (!Array.isArray(data.users)) throw new ApiError("رد غير متوقع عند قراءة القائمة.");
       for (const raw of data.users) {
         const user = slimUser(raw);
         if (user) users.set(user.id, user);
       }
       pages += 1;
-      onProgress(kind, users.size);
+      hooks.progress(kind, users.size);
       const next = data.next_max_id;
-      if (!next || String(next) === maxId || !data.users.length) return { users, complete: true };
-      if (users.size >= MAX_LIST) return { users, complete: false };
+      if (!next || String(next) === maxId || !data.users.length) return true;
+      if (users.size >= MAX_LIST) return false;
       maxId = String(next);
-      await sleep(pages % 20 === 0 ? rand(4, 7) : rand(0.8, 1.6), signal);
+      await sleep((pages % 15 === 0 ? rand(...SCAN_PAUSE) : rand(...SCAN_DELAY)) * slow, signal);
     }
   }
 
@@ -489,11 +519,16 @@
     await confirmGone("followers", user, signal);
   }
 
-  function registerBlock(error) {
-    const cooldown = error instanceof BlockedError ? BLOCK_COOLDOWN : error instanceof ThrottledError ? THROTTLE_COOLDOWN : 0;
+  /** تسجيل فترة التهدئة. أثناء الفحص حد القراءة (429) يعني ساعة؛ أي تحذير أثناء التنفيذ يعني 24 ساعة. */
+  function registerBlock(error, duringScan) {
+    let cooldown = 0;
+    if (duringScan && error instanceof RateLimitError) cooldown = SCAN_COOLDOWN;
+    else if (error instanceof BlockedError) cooldown = BLOCK_COOLDOWN;
+    else if (error instanceof ThrottledError) cooldown = THROTTLE_COOLDOWN;
     if (!cooldown) return;
     store.blockedUntil = Math.max(store.blockedUntil, now() + cooldown);
     store.blockedReason = error.message;
+    store.blockedKind = duringScan ? "scan" : "action";
   }
 
   // ═══════════════ الاستمرار في الخلفية (تجريبي) ═══════════════
@@ -549,7 +584,7 @@
 
   // ═══════════════ الحالة في الذاكرة ═══════════════
 
-  const scan = { status: "idle", following: 0, followers: 0, error: "", followingComplete: true, followersComplete: true };
+  const scan = { status: "idle", following: 0, followers: 0, error: "", followingComplete: true, followersComplete: true, waitUntil: null };
   let lists = null;
   let scanAbort = null;
   let jobAbort = null;
@@ -568,34 +603,56 @@
       toast(LOGIN_HINT);
       return;
     }
-    Object.assign(scan, { status: "running", following: 0, followers: 0, error: "" });
-    scanAbort = new AbortController();
-    const onProgress = (kind, count) => {
-      scan[kind] = count;
-      renderScan();
+    Object.assign(scan, { status: "running", following: 0, followers: 0, error: "", waitUntil: null });
+    const controller = new AbortController();
+    const signal = controller.signal;
+    scanAbort = controller;
+    const hooks = {
+      progress: (kind, count) => {
+        scan[kind] = count;
+        renderScan();
+      },
+      // الصفحة قد تُعلَّق في الخلفية، فنعتمد على الوقت الفعلي لا على عدّاد واحد طويل
+      wait: async (seconds) => {
+        scan.waitUntil = now() + seconds;
+        renderScan();
+        while (now() < scan.waitUntil) await sleep(Math.min(scan.waitUntil - now(), 5), signal);
+        scan.waitUntil = null;
+      },
     };
     render();
+    const read = { following: new Map(), followers: new Map() };
+    const complete = { following: false, followers: false };
+    let failure = null;
     try {
-      const following = await fetchList("following", onProgress, scanAbort.signal);
-      const followers = await fetchList("followers", onProgress, scanAbort.signal);
-      lists = { following: following.users, followers: followers.users };
+      // المتابِعون أولاً: بهم وحدهم يعمل تبويب «كل متابعيني»، وباكتمالهم يصح تبويب «أتابعهم ولا يتابعوني» ولو لم يكتمل الباقي
+      complete.followers = await fetchList("followers", read.followers, hooks, signal);
+      complete.following = await fetchList("following", read.following, hooks, signal);
+    } catch (error) {
+      failure = error;
+    }
+    scan.waitUntil = null;
+    const stoppedByUser = failure instanceof Cancelled;
+    if (failure && !stoppedByUser) {
+      if (failure instanceof CleanerError) registerBlock(failure, true);
+      scan.error = failure instanceof CleanerError ? failure.message : "خطأ غير متوقع: " + describe(failure);
+      if (failure instanceof NetworkError) scan.error += " [" + (await diagnose()) + "]";
+      save();
+    }
+    if (!failure || read.following.size + read.followers.size > 0) {
+      // ما قُرئ يبقى صالحاً للاستخدام حتى لو توقف الفحص قبل نهايته — والتبويبات تعرف أي قائمة لم تكتمل
+      lists = read;
       Object.assign(scan, {
-        status: "done", following: following.users.size, followers: followers.users.size,
-        followingComplete: following.complete, followersComplete: followers.complete,
+        status: "done", following: read.following.size, followers: read.followers.size,
+        followingComplete: complete.following, followersComplete: complete.followers,
       });
       for (const set of Object.values(selected)) set.clear();
-    } catch (error) {
-      if (error instanceof Cancelled) {
-        scan.status = lists ? "done" : "idle";
-      } else {
-        if (error instanceof CleanerError) registerBlock(error);
-        let message = error instanceof CleanerError ? error.message : "خطأ غير متوقع: " + describe(error);
-        if (error instanceof NetworkError) message += " [" + (await diagnose()) + "]";
-        Object.assign(scan, { status: "error", error: message });
-        save();
-      }
+    } else if (stoppedByUser && lists) {
+      Object.assign(scan, { status: "done", following: lists.following.size, followers: lists.followers.size });
+    } else {
+      scan.status = stoppedByUser ? "idle" : "error";
     }
-    scanAbort = null;
+    if (scanAbort === controller) scanAbort = null;
     render();
   }
 
@@ -694,7 +751,7 @@
           if (error instanceof BlockedError) {
             job.status = "blocked";
             job.error = error.message;
-            registerBlock(error);
+            registerBlock(error, false);
             break;
           }
           if (error instanceof SessionError) {
@@ -923,7 +980,7 @@
         ui.speedRisk));
 
     ui.scanText = el("div", { class: "grow" });
-    ui.scanCancel = el("button", { hidden: true, onclick: () => scanAbort && scanAbort.abort() }, "إلغاء");
+    ui.scanCancel = el("button", { hidden: true, "data-act": "scan-stop", onclick: () => scanAbort && scanAbort.abort() }, "⏹ إيقاف واستخدام ما قُرئ");
     ui.scanStart = el("button", { class: "primary", "data-act": "scan", onclick: startScan }, "فحص الحساب");
     ui.scanWarn = el("div", { class: "note bad", style: "margin-top:10px", hidden: true });
     const scanCard = el("section", { class: "card" }, el("h2", null, "🔎 الفحص"), el("div", { class: "row" }, ui.scanText, ui.scanCancel, ui.scanStart), ui.scanWarn);
@@ -1121,12 +1178,13 @@
   /** لماذا لا يصح الاعتماد على هذا التبويب الآن؟ */
   function tabProblem() {
     if (tab === "nofollowback" && !scan.followersComplete) {
-      return { block: true, text: "قائمة متابعيك أكبر من الحد الذي يُقرأ، فلا يمكن معرفة من لا يتابعك بدقة. هذه القائمة معطّلة حتى لا تُلغى متابعة حسابات تتابعك فعلاً." };
+      return { block: true, text: "قائمة متابعيك لم تُقرأ كاملة، فلا يمكن معرفة من لا يتابعك بدقة. هذه القائمة معطّلة حتى لا تُلغى متابعة حسابات تتابعك فعلاً — أعد الفحص حتى يكتمل." };
     }
+    if (tab !== "followers" && !scan.followingComplete) return { block: false, text: "قائمة من تتابعهم لم تُقرأ كاملة — يظهر هنا من قُرئ منهم فقط." };
     if (tab === "nofollowback" && lists && lists.followers.size === 0 && lists.following.size > 0) {
       return { block: false, text: "قائمة متابعيك رجعت فارغة — غالباً خلل من Instagram وليست الحقيقة. تأكد من صفحتك قبل أن تحدد أي حساب." };
     }
-    if (tab === "followers" && !scan.followersComplete) return { block: false, text: "قائمة متابعيك طويلة جداً — يظهر هنا أحدث جزء منها فقط." };
+    if (tab === "followers" && !scan.followersComplete) return { block: false, text: "قائمة متابعيك لم تُقرأ كاملة — يظهر هنا من قُرئ منهم فقط." };
     return null;
   }
 
@@ -1263,12 +1321,15 @@
     ui.scanStart.textContent = scan.status === "done" ? "إعادة الفحص" : "فحص الحساب";
     ui.scanCancel.hidden = !running;
     const counts = "تتابع " + num(scan.following) + " · يتابعك " + num(scan.followers);
-    let text = "يقرأ قائمة من تتابعهم وقائمة متابعيك، ثم تحدد أنت من القوائم.";
-    if (running) text = "⏳ جاري القراءة... " + counts + " — القراءة متمهّلة عمداً وقد تستغرق عدة دقائق.";
+    const partial = !scan.followingComplete || !scan.followersComplete;
+    let text = "يقرأ قائمة متابعيك وقائمة من تتابعهم، ثم تحدد أنت من القوائم.";
+    if (running && scan.waitUntil) text = "⏸️ Instagram طلب التمهّل — يكمل الفحص بعد " + duration(scan.waitUntil - now()) + ". " + counts;
+    else if (running) text = "⏳ جاري القراءة... " + counts + " — يمكنك إيقافها والبدء بما قُرئ.";
+    else if (scan.status === "done" && partial) text = "📊 قراءة جزئية: " + counts + " — القوائم تعرض ما قُرئ فقط.";
     else if (scan.status === "done") text = "📊 " + counts + " — قارن الرقمين بصفحتك: إن اختلفا كثيراً فالقراءة ناقصة.";
     ui.scanText.textContent = text;
-    ui.scanWarn.hidden = scan.status !== "error";
-    ui.scanWarn.textContent = "توقف الفحص: " + scan.error;
+    ui.scanWarn.hidden = running || !scan.error;
+    ui.scanWarn.textContent = scan.error ? (scan.status === "done" ? "توقف الفحص قبل أن يكتمل: " : "توقف الفحص: ") + scan.error : "";
   }
 
   function render() {
@@ -1298,7 +1359,9 @@
   (document.body || document.documentElement).append(host);
   render();
   setInterval(() => {
-    if (jobRunning() && !ui.app.hidden) renderJob();
+    if (ui.app.hidden) return;
+    if (jobRunning()) renderJob();
+    if (scan.waitUntil) renderScan();
   }, 500);
 
   window.__igCleaner = { show, hide, background: () => keepAlive.active() };

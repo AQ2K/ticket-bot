@@ -31,6 +31,7 @@ const fake = {
   inflight: 0,
   maxInflight: 0,
   failPostsWith: null,
+  rateLimit: { kind: null, left: 0 }, // ردّ 429 على قراءة قائمة معيّنة لعدد من المرات
 };
 const json = (route, status, body) => route.fulfill({ status, contentType: "application/json; charset=utf-8", body: JSON.stringify(body) });
 
@@ -47,6 +48,10 @@ async function handle(route) {
   fake.inflight -= 1;
   const list = url.pathname.match(/^\/api\/v1\/friendships\/111\/(followers|following)\/$/);
   if (list) {
+    if (fake.rateLimit.left > 0 && fake.rateLimit.kind === list[1]) {
+      fake.rateLimit.left -= 1;
+      return json(route, 429, { message: "Please wait a few minutes before you try again.", status: "fail" });
+    }
     const items = fake[list[1]];
     const query = url.searchParams.get("query");
     if (query !== null) return json(route, 200, { users: items.filter((u) => u.username === query), status: "ok" });
@@ -72,6 +77,10 @@ async function handle(route) {
 const browser = await chromium.launch();
 const context = await browser.newContext({ ...devices["iPhone 14"], locale: "ar" });
 await context.route("https://www.instagram.com/**", handle);
+// أزمنة انتظار الفحص الحقيقية (ثوانٍ ودقائق) تُقصَّر هنا حتى ينتهي الفحص الآلي سريعاً
+await context.addInitScript(() => {
+  window.__igCleanerTest = { scanDelay: [0.03, 0.06], scanPause: [0.05, 0.1], scanBackoff: [0.3, 0.3, 0.3] };
+});
 await context.addCookies(
   [["ds_user_id", "111", false], ["csrftoken", "CSRF123", false], ["sessionid", "111%3Asecret", true]].map(([name, value, httpOnly]) => ({
     name, value, httpOnly, domain: ".instagram.com", path: "/", secure: true,
@@ -255,6 +264,64 @@ assert.match(failureText, /تعذّر الاتصال بـ Instagram \(TypeError:
 assert.match(failureText, /الإصدار \d+ · سياق (الصفحة|معزول) · csrf ✓ · الصفحة 200 · القائمة fetch ✗ .+ · القائمة XHR ✗/);
 await context.unroute("https://www.instagram.com/api/v1/friendships/**");
 step("فشل الاتصال: " + failureText.slice(0, 110) + "…");
+
+// صفحة جديدة بلا حالة محفوظة، مع إمكان تعديل أزمنة الفحص
+const fresh = async (hook, stored) => {
+  await page.goto("https://www.instagram.com/");
+  await watchCsp();
+  await page.evaluate(([h, saved]) => {
+    if (saved) localStorage.setItem("igCleaner.v1", JSON.stringify(saved));
+    else localStorage.removeItem("igCleaner.v1");
+    if (h) Object.assign(window.__igCleanerTest, h);
+  }, [hook || null, stored || null]);
+  await page.evaluate(toolCode);
+  await $("[data-act=scan]").waitFor();
+};
+const tabCounts = async () => (await $("[data-tab]").allTextContents()).map((text) => Number(text.match(/\((\d+)\)/)[1]));
+const cooldownNote = $(".note.bad").filter({ hasText: "فترة تهدئة" });
+
+// 10) حد القراءة (429) أثناء الفحص ← انتظار ثم إكمال من نفس الصفحة، بلا تهدئة
+await fresh();
+fake.rateLimit = { kind: "followers", left: 2 };
+await $("[data-act=scan]").click();
+await $("[data-card=lists]").waitFor({ timeout: 60000 });
+assert.deepEqual((await tabCounts()).slice(1), [fake.followers.length, fake.following.length]);
+assert.equal(await cooldownNote.count(), 0);
+assert.equal(await $(".note.bad").filter({ hasText: "توقف الفحص" }).count(), 0);
+step("429 أثناء الفحص: انتظر ثم أكمل القراءة كاملة");
+
+// 11) حد القراءة لا ينفك ← يبقى ما قُرئ صالحاً، والتهدئة ساعة لا يوماً
+await fresh();
+fake.rateLimit = { kind: "following", left: 99 };
+await $("[data-act=scan]").click();
+await $("[data-card=lists]").waitFor({ timeout: 60000 });
+fake.rateLimit.left = 0;
+assert.deepEqual(await tabCounts(), [0, fake.followers.length, 0]);
+assert.match(await $(".note.bad").filter({ hasText: "توقف الفحص" }).textContent(), /توقف الفحص قبل أن يكتمل: Instagram طلب التمهّل.*429/);
+assert.match(await cooldownNote.textContent(), /الباقي: (ساعة|\d+ دقيقة)\./);
+assert.match(await $(".note").filter({ hasText: "لم تُقرأ كاملة" }).textContent(), /قائمة من تتابعهم لم تُقرأ كاملة/);
+await $("[data-tab=followers]").click();
+assert.equal(await $(".item").count(), fake.followers.length);
+assert.equal(await $("[data-act=scan]").isDisabled(), true);
+step("429 متكرر: القراءة الجزئية تبقى، وتهدئة ساعة");
+
+// 12) إيقاف الفحص بيدك يُبقي ما قُرئ — وتبويب «أتابعهم ولا يتابعوني» يتعطل لأن المتابِعين لم يكتملوا
+await fresh({ scanDelay: [1.5, 1.5] });
+await $("[data-act=scan]").click();
+await $("[data-act=scan-stop]").waitFor();
+await page.waitForFunction(() => /يتابعك 12/.test(document.querySelector("#ig-cleaner-root").shadowRoot.querySelector(".card:nth-of-type(2) .grow").textContent), null, { timeout: 15000 });
+await $("[data-act=scan-stop]").click();
+await $("[data-card=lists]").waitFor();
+assert.deepEqual(await tabCounts(), [0, 12, 0]);
+assert.match(await $(".card:nth-of-type(2) .grow").textContent(), /قراءة جزئية/);
+assert.match(await $(".note.bad").filter({ hasText: "لم تُقرأ كاملة" }).textContent(), /هذه القائمة معطّلة/);
+assert.equal(await cooldownNote.count(), 0);
+step("إيقاف الفحص: ما قُرئ يبقى للاستخدام");
+
+// 13) تهدئة 24 ساعة سجّلها إصدار سابق بسبب 429 في الفحص تصبح ساعة من وقت حدوثها
+await fresh(null, { blockedUntil: Date.now() / 1000 + 86400 - 600, blockedReason: "Instagram طلب التوقف: تجاوز حد الطلبات (HTTP 429)." });
+assert.match(await cooldownNote.textContent(), /الباقي: 50 دقيقة\./);
+step("ترحيل التهدئة القديمة: 24 ساعة ← ساعة");
 
 assert.equal(fake.maxInflight, 1, "طلب واحد فقط في كل لحظة");
 assert.deepEqual(problems, []);
