@@ -10,92 +10,138 @@
 #include 'actions/text'
 #include 'actions/photos'
 
-// "Get URLs from Input" يأخذ متغيّراً (وليس حقل نص)
-action 'detect.link' linksFrom(variable input: 'WFInput'): array
+// قواعد هذا الملف (تعلّمناها من التجربة على الجهاز):
+// • نستخدم تعريفات Cherri القياسية فقط — تغيير نوع مُدخل إجراء يجعله يُهمَل بصمت.
+// • الفحوص على نواتج «مطابقة النص» أو إجراء بلا ناتج، لا على نص فارغ (النص الفارغ «له قيمة»).
+// • كل فرع يملأ media بنصّ فيه رابط مباشر أو أكثر، والخطوة الأخيرة تحفظ كل رابط فيه.
 
-// "Make HTML from Rich Text" ← مصدر الصفحة كنص
-action 'gethtmlfromrichtext' htmlSource(variable input: 'WFInput'): text
-
-// ملاحظة: كل الفحوص هنا على نواتج قوائم (روابط/مطابقات) وليس على نص فارغ،
-// لأن النص الفارغ في «الاختصارات» قد يُحسب «له قيمة» فيتجاوز الفحص.
-
-// الرابط: من المشاركة إن وُجد، وإلا من الحافظة (الرابط المنسوخ) — نقرأ الحافظة صراحةً
+// ── ١) الرابط: من المشاركة، وإلا من الحافظة، وإلا نطلب لصقه ──
 @source = "{ShortcutInput} {Clipboard}"
-@links = linksFrom(source)
-
-// iOS يمنع القراءة التلقائية للحافظة عند التشغيل من مركز التحكم ما لم يُسمح
-// لتطبيق «الاختصارات» باللصق من التطبيقات الأخرى — عندها نطلب لصق الرابط يدوياً
+@links = matchText("https?://[^\\s\"<>\\\\]+", source)
 if !links {
-    @typed = prompt("الصق رابط المقطع هنا")
-    @links = linksFrom(typed)
+    @typed = prompt("الصق رابط المقطع أو الصورة هنا")
+    @links = matchText("https?://[^\\s\"<>\\\\]+", typed)
 }
 if !links {
-    showNotification("ما فيه رابط صالح. انسخ رابط المقطع والصقه.", "حفظ المقطع", false)
+    showNotification("ما فيه رابط صالح في: {typed}", "حفظ المقطع", false)
     stop()
 }
 @first = getFirstItem(links)
 @url = "{first}"
-@direct = "-"
+@media = "-"
 
-// ── TikTok: النسخة الأصلية بدون علامة (HD أولاً ثم العادية) ──
+// ── ٢) TikTok: ألبوم الصور إن كان منشور صور، وإلا المقطع الأصلي بدون علامة ──
 if url contains "tiktok.com" {
     @tk = downloadURL("https://www.tikwm.com/api/?hd=1&url={url}")
     @tkData = getValue(tk, "data")
-    @hd = getValue(tkData, "hdplay")
-    @sd = getValue(tkData, "play")
-    @direct = "{hd} {sd}"
     // الخدمة المجانية تقبل طلباً واحداً في الثانية — محاولة ثانية بعد لحظة
-    @tkOK = matchText("https?://", direct)
-    if !tkOK {
+    if !tkData {
         wait(2)
         @tk = downloadURL("https://www.tikwm.com/api/?hd=1&url={url}")
         @tkData = getValue(tk, "data")
-        @hd = getValue(tkData, "hdplay")
-        @sd = getValue(tkData, "play")
-        @direct = "{hd} {sd}"
+    }
+    @tkImages = getValue(tkData, "images")
+    if tkImages {
+        @media = "{tkImages}"
+    } else {
+        // في منشورات الصور hdplay/play هو الصوت فقط، لذلك لا نصل هنا إلا للمقاطع
+        @tkHD = getValue(tkData, "hdplay")
+        @tkSD = getValue(tkData, "play")
+        @tkBest = matchText("\\A\\s*https?://[^\\s\"<>\\\\]+", "{tkHD} {tkSD}")
+        @media = "{tkBest}"
     }
 }
 
-// ── Instagram: الملف كما يقدّمه إنستقرام ──
+// ── ٣) Instagram: من صفحة التضمين — المقاطع، وصور الألبوم، أو الصورة المفردة ──
 if url contains "instagram.com" {
     @ig = "{url}"
     if url contains "/share/" {
         @ig = expandURL(url)
     }
-    @igMatch = matchText("instagram\\.com/(?:[^/?#]+/)?(?:p|reels?|tv)/([A-Za-z0-9_-]+)", ig)
-    @code = getMatchGroup(igMatch, 1)
-    @igPage = downloadURL("https://www.instagram.com/p/{code}/embed/captioned/")
-    @igHTML = htmlSource(igPage)
-    @igVideo = matchText("video_url\\\\*\":\\\\*\"(https[^\"]+?)\\\\*\"", igHTML)
-    @igRaw = getMatchGroup(igVideo, 1)
-    @igA = replaceText("\\\\+/", "/", igRaw, true, true)
+    @igCode = replaceText("^.*?/(?:p|reels?|tv)/([A-Za-z0-9_-]+).*$", "$1", ig, true, true)
+    @igPage = downloadURL("https://www.instagram.com/p/{igCode}/embed/captioned/")
+    // مصدر الصفحة: عبر «إنشاء HTML»، وإن لم يحوِ البيانات فمن الملف نفسه
+    @igHTML = makeHTML(igPage)
+    @igText = "{igHTML}"
+    @igProbe = matchText("video_url|display_url|EmbeddedMediaImage", igText)
+    if !igProbe {
+        @igText = "{igPage}"
+    }
+    @igVideos = matchText("video_url\\\\*\":\\\\*\"https[^\"]+", igText)
+    // صور الألبوم: عناصر ليست فيديو، ونستثني العنصر الأب (نفس كود المنشور) لأنه يكرّر الأول
+    @igPhotos = matchText("shortcode\\\\*\":\\\\*\"(?!{igCode}\\\\*\")[\\w-]+\\\\*\",\\\\*\"is_video\\\\*\":false,\\\\*\"display_url\\\\*\":\\\\*\"https[^\"]+", igText)
+    @igAll = "{igVideos} {igPhotos}"
+    @igHas = matchText("https", igAll)
+    if !igHas {
+        @igSingle = matchText("EmbeddedMediaImage[^>]*?src=\"https[^\"]+", igText)
+        @igAll = "{igSingle}"
+    }
+    // فكّ ترميز الروابط داخل JSON/HTML
+    @igA = replaceText("\\\\+/", "/", igAll, true, true)
     @igB = replaceText("\\\\+u0026", "&", igA, true, true)
-    @direct = replaceText("\\\\+u0025", "%", igB, true, true)
+    @igC = replaceText("\\\\+u0025", "%", igB, true, true)
+    @media = replaceText("&amp;", "&", igC, true, false)
 }
 
-// ── Pinterest ──
+// ── ٤) Pinterest: المقطع إن وُجد، وإلا الصورة الأصلية للـ Pin نفسه ──
 @isPin = matchText("pin\\.it/|pinterest\\.", url)
 if isPin {
-    @pinPage = downloadURL(url)
-    @pinHTML = htmlSource(pinPage)
-    @pinVideo = matchText("https://v1\\.pinimg\\.com/videos/[^\"\\\\ ]+?\\.mp4", pinHTML)
-    @direct = "{pinVideo}"
+    @pinPage = downloadURL("{url}")
+    @pinHTML = makeHTML(pinPage)
+    @pinText = "{pinHTML}"
+    @pinProbe = matchText("og:image|v1\\.pinimg\\.com/videos", pinText)
+    if !pinProbe {
+        @pinText = "{pinPage}"
+    }
+    @pinVideo = matchText("https://v1\\.pinimg\\.com/videos/[^\"\\\\ ]+?\\.mp4", pinText)
+    if pinVideo {
+        @pinFirst = getFirstItem(pinVideo)
+        @media = "{pinFirst}"
+    } else {
+        // صورة og:image تحدّد الـ Pin، ومنها نأخذ مسار الملف ونبحث عن نسخته الأصلية
+        @pinOG = matchText("https://i\\.pinimg\\.com/\\d+x/[0-9a-f/]+\\.\\w+(?=\"[^>]*?og:image)", pinText)
+        @pinHash = replaceText("^[\\s\\S]*?i\\.pinimg\\.com/\\d+x/([0-9a-f/]+)\\.\\w+[\\s\\S]*$", "$1", "{pinOG}", true, true)
+        @pinOrig = matchText("https://i\\.pinimg\\.com/originals/{pinHash}\\.\\w+", pinText)
+        @pinBest = matchText("\\A\\s*https?://[^\\s\"<>\\\\]+", "{pinOrig} {pinOG}")
+        @media = "{pinBest}"
+    }
 }
 
-// ── X / تويتر: أعلى جودة ──
+// ── ٥) X / تويتر: المقطع بأعلى جودة، أو كل صور التغريدة بحجمها الأصلي ──
 @isX = matchText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", url)
 if isX {
-    @direct = replaceText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", "https://d.fxtwitter.com/", url, true, true)
+    // تحويل مباشر لأول وسيط في التغريدة (أعلى جودة للمقطع)
+    @xDirect = replaceText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", "https://d.fxtwitter.com/", url, true, true)
+    @xAPI = replaceText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", "https://api.fxtwitter.com/", url, true, true)
+    @xJSON = downloadURL("{xAPI}")
+    @xTweet = getValue(xJSON, "tweet")
+    // تعذّرت قراءة بيانات التغريدة ← نجرّب التحويل المباشر
+    if !xTweet {
+        @media = "{xDirect}"
+    }
+    @xMedia = getValue(xTweet, "media")
+    @xAll = getValue(xMedia, "all")
+    @xAllText = replaceText("\\\\+/", "/", "{xAll}", true, true)
+    @xVideo = matchText("video\\.twimg\\.com", xAllText)
+    if xVideo {
+        @media = "{xDirect}"
+    } else {
+        // تغريدات الصور: كل الصور (تغريدة بلا وسائط تترك media فارغاً ← إشعار)
+        @xPhotos = matchText("https://pbs\\.twimg\\.com/media/[^\"\\s\\\\]+", xAllText)
+        if xPhotos {
+            @media = "{xPhotos}"
+        }
+    }
 }
 
-// أول رابط صالح من الناتج — وإن لم يوجد ننبّه ونتوقف
-@found = matchText("https?://[^\\s\"<>]+", direct)
+// ── ٦) الحفظ: كل رابط مباشر في media كما هو بدون أي إعادة ترميز ──
+@found = matchText("https?://[^\\s\"<>\\\\]+", media)
 if !found {
-    showNotification("ما قدرت أطلع المقطع من الرابط المنسوخ. تأكد أنه مقطع عام من تيك توك أو إنستقرام أو تويتر أو بنترست.", "حفظ المقطع", false)
+    showNotification("ما قدرت أطلع الملف من: {url}", "حفظ المقطع", false)
     stop()
 }
-@final = getFirstItem(found)
-
-@file = downloadURL("{final}")
-savePhoto(file)
-showNotification("تم حفظ المقطع في الصور ✅", "حفظ المقطع", false)
+for mediaURL in found {
+    @file = downloadURL("{mediaURL}")
+    savePhoto(file)
+}
+showNotification("تم الحفظ في الصور ✅", "حفظ المقطع", false)
