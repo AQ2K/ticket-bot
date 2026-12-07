@@ -22,8 +22,15 @@ action 'gethtmlfromrichtext' htmlSource(variable input: 'WFInput'): text
 // الرابط: من المشاركة إن وُجد، وإلا من الحافظة (الرابط المنسوخ) — نقرأ الحافظة صراحةً
 @source = "{ShortcutInput} {Clipboard}"
 @links = linksFrom(source)
+
+// iOS يمنع القراءة التلقائية للحافظة عند التشغيل من مركز التحكم ما لم يُسمح
+// لتطبيق «الاختصارات» باللصق من التطبيقات الأخرى — عندها نطلب لصق الرابط يدوياً
 if !links {
-    showNotification("ما لقيت رابط منسوخ. انسخ رابط المقطع أول ثم اضغط الزر.", "حفظ المقطع", false)
+    @typed = prompt("الصق رابط المقطع هنا")
+    @links = linksFrom(typed)
+}
+if !links {
+    showNotification("ما فيه رابط صالح. انسخ رابط المقطع والصقه.", "حفظ المقطع", false)
     stop()
 }
 @first = getFirstItem(links)

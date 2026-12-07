@@ -49,7 +49,7 @@ def run(source, tag):
     """source = ما يصل للاختصار: نص المشاركة + الحافظة."""
     links = re.findall(r'https?://\S+', source)
     if not links:
-        return print(f'{tag}: ✗ إشعار «ما لقيت رابط منسوخ»')
+        return print(f'{tag}: ← نافذة «الصق رابط المقطع هنا»')
     url, direct = links[0], '-'
     if 'tiktok.com' in url:
         direct = tiktok_candidates(url)
