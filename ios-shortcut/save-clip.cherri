@@ -1,0 +1,73 @@
+#define name حفظ المقطع
+#define color blue
+#define glyph downloadArrow
+#define inputs url, text, richtext, webpage
+#define from sharesheet
+#define noinput getclipboard
+#define version 17
+
+#include 'actions/scripting'
+#include 'actions/web'
+#include 'actions/text'
+#include 'actions/photos'
+
+// "Get URLs from Input" يأخذ متغيّراً (وليس حقل نص)
+action 'detect.link' linksFrom(variable input: 'WFInput'): array
+
+// "Make HTML from Rich Text" ← مصدر الصفحة كنص
+action 'gethtmlfromrichtext' htmlSource(variable input: 'WFInput'): text
+
+@links = linksFrom(ShortcutInput)
+@first = getFirstItem(links)
+@url = "{first}"
+@direct = ""
+
+// ── TikTok: النسخة الأصلية بدون علامة ──
+if url contains "tiktok.com" {
+    @tk = downloadURL("https://www.tikwm.com/api/?hd=1&url={url}")
+    @direct = getValue(tk, "data.hdplay")
+    if !direct {
+        @direct = getValue(tk, "data.play")
+    }
+}
+
+// ── Instagram: الملف كما يقدّمه إنستقرام ──
+if url contains "instagram.com" {
+    @ig = "{url}"
+    if url contains "/share/" {
+        @ig = expandURL(url)
+    }
+    @igMatch = matchText("instagram\\.com/(?:[^/?#]+/)?(?:p|reels?|tv)/([A-Za-z0-9_-]+)", ig)
+    @code = getMatchGroup(igMatch, 1)
+    @igPage = downloadURL("https://www.instagram.com/p/{code}/embed/captioned/")
+    @igHTML = htmlSource(igPage)
+    @igVideo = matchText("video_url\\\\*\":\\\\*\"(https[^\"]+?)\\\\*\"", igHTML)
+    @igRaw = getMatchGroup(igVideo, 1)
+    @igA = replaceText("\\\\+/", "/", igRaw, true, true)
+    @igB = replaceText("\\\\+u0026", "&", igA, true, true)
+    @direct = replaceText("\\\\+u0025", "%", igB, true, true)
+}
+
+// ── Pinterest ──
+@isPin = matchText("pin\\.it/|pinterest\\.", url)
+if isPin {
+    @pinPage = downloadURL(url)
+    @pinHTML = htmlSource(pinPage)
+    @pinVideo = matchText("https://v1\\.pinimg\\.com/videos/[^\"\\\\ ]+?\\.mp4", pinHTML)
+    @direct = getFirstItem(pinVideo)
+}
+
+// ── X / تويتر: أعلى جودة ──
+@isX = matchText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", url)
+if isX {
+    @direct = replaceText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", "https://d.fxtwitter.com/", url, true, true)
+}
+
+if !direct {
+    alert("ما قدرت أطلع المقطع من هذا الرابط. تأكد أنه رابط مقطع عام من تيك توك أو إنستقرام أو تويتر أو بنترست.", "حفظ المقطع")
+    stop()
+}
+
+@file = downloadURL("{direct}")
+savePhoto(file)
+showNotification("تم حفظ المقطع في الصور ✅", "حفظ المقطع", false)
