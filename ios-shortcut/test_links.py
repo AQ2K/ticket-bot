@@ -3,7 +3,7 @@
 الاستخدام:  python3 test_links.py tiktok=<رابط> instagram=<رابط> pinterest=<رابط> x=<رابط>
 يحتاج curl و ffprobe.
 """
-import json, plistlib, re, subprocess, sys
+import json, plistlib, re, subprocess, sys, time
 from pathlib import Path
 
 UA = "Shortcuts/3036.0.4.2 CFNetwork/1568.100.1 Darwin/24.0.0"
@@ -18,7 +18,8 @@ match_pats = pick('text.match', 'WFMatchTextPattern')
 repl = [(p['WFReplaceTextFind'], p['WFReplaceTextReplace']) for k, p in P if k == 'text.replace']
 urls = [p['WFURL']['Value']['string'] for k, p in P if k == 'downloadurl']
 IG_CODE, IG_VIDEO, IS_PIN, PIN_VIDEO, IS_X = match_pats
-TIKWM, IG_EMBED = urls[0], urls[1]
+TIKWM = next(u for u in urls if 'tikwm.com' in u)
+IG_EMBED = next(u for u in urls if 'instagram.com/p/' in u)
 
 def get(url, out=None):
     cmd = ['curl', '-sS', '-L', '-m', '120', '-A', UA, '-w', '\n%{http_code} %{content_type} %{size_download}']
@@ -28,10 +29,16 @@ def get(url, out=None):
     return body.decode('utf-8', 'ignore'), meta.decode()
 
 def run(url, tag):
+    if not url:
+        return print(f'{tag}: ✗ لا يوجد رابط في الحافظة')
     direct = ''
     if 'tiktok.com' in url:
-        data = json.loads(get(TIKWM.replace('￼', url))[0])
-        direct = (data.get('data') or {}).get('hdplay') or (data.get('data') or {}).get('play') or ''
+        for attempt in range(2):  # مثل الاختصار: محاولة ثانية بعد ثانيتين
+            data = json.loads(get(TIKWM.replace('￼', url))[0]).get('data') or {}
+            direct = data.get('hdplay') or data.get('play') or ''
+            if direct:
+                break
+            time.sleep(2)
     if 'instagram.com' in url:
         m = re.search(IG_CODE, url)
         html = get(IG_EMBED.replace('￼', m.group(1)))[0]

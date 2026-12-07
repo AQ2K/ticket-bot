@@ -20,6 +20,13 @@ action 'gethtmlfromrichtext' htmlSource(variable input: 'WFInput'): text
 @links = linksFrom(ShortcutInput)
 @first = getFirstItem(links)
 @url = "{first}"
+
+// يعمل من مركز التحكم على الرابط المنسوخ — بدون رابط ننبّه ونتوقف فوراً
+if !url {
+    showNotification("انسخ رابط المقطع أول، ثم اضغط الزر.", "حفظ المقطع", false)
+    stop()
+}
+
 @direct = ""
 
 // ── TikTok: النسخة الأصلية بدون علامة ──
@@ -28,6 +35,15 @@ if url contains "tiktok.com" {
     @direct = getValue(tk, "data.hdplay")
     if !direct {
         @direct = getValue(tk, "data.play")
+    }
+    // الخدمة المجانية تقبل طلباً واحداً في الثانية — محاولة ثانية بعد لحظة
+    if !direct {
+        wait(2)
+        @tk = downloadURL("https://www.tikwm.com/api/?hd=1&url={url}")
+        @direct = getValue(tk, "data.hdplay")
+        if !direct {
+            @direct = getValue(tk, "data.play")
+        }
     }
 }
 
@@ -64,7 +80,7 @@ if isX {
 }
 
 if !direct {
-    alert("ما قدرت أطلع المقطع من هذا الرابط. تأكد أنه رابط مقطع عام من تيك توك أو إنستقرام أو تويتر أو بنترست.", "حفظ المقطع")
+    showNotification("ما قدرت أطلع المقطع من الرابط المنسوخ. تأكد أنه مقطع عام من تيك توك أو إنستقرام أو تويتر أو بنترست.", "حفظ المقطع", false)
     stop()
 }
 
