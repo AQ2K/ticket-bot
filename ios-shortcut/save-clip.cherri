@@ -9,11 +9,28 @@
 #include 'actions/web'
 #include 'actions/text'
 #include 'actions/photos'
+#include 'actions/crypto'
 
 // قواعد هذا الملف (تعلّمناها من التجربة على الجهاز):
-// • نستخدم تعريفات Cherri القياسية فقط — تغيير نوع مُدخل إجراء يجعله يُهمَل بصمت.
+// • ما ثبت على الجهاز: طلب يرجّع JSON ← «إحضار قيمة القاموس» ← نص ← «مطابقة النص» ← تنزيل ← حفظ.
+//   لذلك كل منصة تبدأ بمصدر JSON أو ملف مباشر إن وُجد.
+// • قراءة مصدر صفحة HTML غير مضمونة (النص المحوَّل يفقد السكربتات)، فنجرّب عدة طرق بالتتابع.
+// • نوع ترميز المُدخل (نص/متغيّر) إن خالف ما يتوقعه الإجراء يُهمَل المُدخل بصمت، فالإجراءات
+//   غير المؤكدة نجرّبها بالترميزين.
 // • الفحوص على نواتج «مطابقة النص» أو إجراء بلا ناتج، لا على نص فارغ (النص الفارغ «له قيمة»).
 // • كل فرع يملأ media بنصّ فيه رابط مباشر أو أكثر، والخطوة الأخيرة تحفظ كل رابط فيه.
+
+// «إنشاء HTML» بمُدخل من نوع متغيّر (التعريف القياسي يرمّزه كنص)
+action 'gethtmlfromrichtext' htmlOf(variable input: 'WFInput')
+
+// «توسيع الرابط» بمُدخل من نوع متغيّر
+action 'url.expand' expandLink(variable input: 'URL')
+
+// «إحضار محتويات رابط» مع ترويسات ظاهرة (بعض الإصدارات تتجاهل الترويسات إن كانت مخفية)
+action 'downloadurl' downloadAs(text url: 'WFURL', dictionary! headers: 'WFHTTPHeaders') {
+    "WFHTTPMethod": "GET",
+    "ShowHeaders": true
+}
 
 // ── ١) الرابط: من المشاركة، وإلا من الحافظة، وإلا نطلب لصقه ──
 @source = "{ShortcutInput} {Clipboard}"
@@ -29,6 +46,12 @@ if !links {
 @first = getFirstItem(links)
 @url = "{first}"
 @media = "-"
+// صفحة HTML مطلوبة (إن لزم) والتعبير الذي يدلّ على أن مصدرها انقرأ
+@pageURL = "-"
+@pageProbe = "-"
+@pageText = "-"
+// ملخّص قصير يظهر في إشعار الفشل لتشخيص المشكلة
+@dbg = "-"
 
 // ── ٢) TikTok: ألبوم الصور إن كان منشور صور، وإلا المقطع الأصلي بدون علامة ──
 if url contains "tiktok.com" {
@@ -52,58 +75,172 @@ if url contains "tiktok.com" {
     }
 }
 
-// ── ٣) Instagram: من صفحة التضمين — المقاطع، وصور الألبوم، أو الصورة المفردة ──
+// ── ٣) Instagram (تحضير): كود المنشور وصفحة التضمين ──
+@igCode = "-"
 if url contains "instagram.com" {
     @ig = "{url}"
     if url contains "/share/" {
-        @ig = expandURL(url)
+        @igLongA = expandURL(url)
+        @igLongB = expandLink(url)
+        @ig = "{igLongA} {igLongB} {url}"
     }
-    @igCode = replaceText("^.*?/(?:p|reels?|tv)/([A-Za-z0-9_-]+).*$", "$1", ig, true, true)
-    @igPage = downloadURL("https://www.instagram.com/p/{igCode}/embed/captioned/")
-    // مصدر الصفحة: عبر «إنشاء HTML»، وإن لم يحوِ البيانات فمن الملف نفسه
-    @igHTML = makeHTML(igPage)
-    @igText = "{igHTML}"
-    @igProbe = matchText("video_url|display_url|EmbeddedMediaImage", igText)
-    if !igProbe {
-        @igText = "{igPage}"
+    @igCodes = matchText("(?:(?<=/p/)|(?<=/reel/)|(?<=/reels/)|(?<=/tv/))[A-Za-z0-9_-]+", ig)
+    if igCodes {
+        @igCodeItem = getFirstItem(igCodes)
+        @igCode = "{igCodeItem}"
+        @pageURL = "https://www.instagram.com/p/{igCode}/embed/captioned/"
+        @pageProbe = "video_url|display_url|EmbeddedMediaImage"
     }
-    @igVideos = matchText("video_url\\\\*\":\\\\*\"https[^\"]+", igText)
+}
+
+// ── ٤) Pinterest (تحضير): رقم الـ Pin من الرابط، والرابط القصير نوسّعه أولاً ──
+@pinID = "-"
+@isPin = matchText("pin\\.it/|pinterest\\.", url)
+if isPin {
+    @pinLong = "{url}"
+    if url contains "pin.it/" {
+        @pinLongA = expandURL(url)
+        @pinLongB = expandLink(url)
+        @pinLong = "{pinLongA} {pinLongB}"
+    }
+    @pinIDs = matchText("(?:(?<=/pin/)|(?<=--))\\d\\d\\d\\d\\d+", pinLong)
+    if pinIDs {
+        @pinIDItem = getFirstItem(pinIDs)
+        @pinID = "{pinIDItem}"
+    } else {
+        // تعذّر التوسيع ← نأخذ الرقم من مصدر صفحة الـ Pin
+        @pageURL = "{url}"
+        @pageProbe = "/pin/\\d\\d\\d\\d\\d+"
+    }
+}
+
+// ── قراءة مصدر الصفحة: أربع طرق بالتتابع حتى يظهر فيها ما نبحث عنه ──
+@needPage = matchText("^https", pageURL)
+if needPage {
+    @page = downloadURL("{pageURL}")
+    // ١: «إنشاء HTML» (ترميز نص)
+    @srcA = makeHTML(page)
+    @pageText = "{srcA}"
+    @how = "1"
+    @pageOK = matchText(pageProbe, pageText)
+    if !pageOK {
+        // ٢: «إنشاء HTML» (ترميز متغيّر)
+        @srcB = htmlOf(page)
+        @pageText = "{srcB}"
+        @how = "2"
+        @pageOK = matchText(pageProbe, pageText)
+    }
+    if !pageOK {
+        // ٣: إعادة تسمية الملف إلى txt ليُقرأ نصاً خاماً
+        @srcC = setName(page, "page.txt", true)
+        @pageText = "{srcC}"
+        @how = "3"
+        @pageOK = matchText(pageProbe, pageText)
+    }
+    if !pageOK {
+        // ٤: ترميز Base64 ثم فكّه ليصير بيانات بلا نوع
+        @b64 = base64Encode(page)
+        @srcD = base64Decode(b64)
+        @pageText = "{srcD}"
+        @how = "4"
+        @pageOK = matchText(pageProbe, pageText)
+    }
+    if !pageOK {
+        @pageText = "{page}"
+        @how = "0"
+    }
+    @pageSize = count(pageText, "Characters")
+    @dbg = "ص{how}/{pageSize}"
+}
+
+// ── ٣) Instagram: المقاطع، وصور الألبوم، أو الصورة المفردة ──
+if url contains "instagram.com" {
+    @igVideos = matchText("video_url\\\\*\":\\\\*\"https[^\"]+", pageText)
     // صور الألبوم: عناصر ليست فيديو، ونستثني العنصر الأب (نفس كود المنشور) لأنه يكرّر الأول
-    @igPhotos = matchText("shortcode\\\\*\":\\\\*\"(?!{igCode}\\\\*\")[\\w-]+\\\\*\",\\\\*\"is_video\\\\*\":false,\\\\*\"display_url\\\\*\":\\\\*\"https[^\"]+", igText)
+    @igPhotos = matchText("shortcode\\\\*\":\\\\*\"(?!{igCode}\\\\*\")[\\w-]+\\\\*\",\\\\*\"is_video\\\\*\":false,\\\\*\"display_url\\\\*\":\\\\*\"https[^\"]+", pageText)
     @igAll = "{igVideos} {igPhotos}"
     @igHas = matchText("https", igAll)
     if !igHas {
-        @igSingle = matchText("EmbeddedMediaImage[^>]*?src=\"https[^\"]+", igText)
-        @igAll = "{igSingle}"
+        // الصورة المفردة — إلا إذا كان المنشور فيديو بلا رابط ملف (صورته مجرّد غلاف)
+        @igIsVideo = matchText("/reels?/|/tv/|GraphVideo", "{url} {pageText}")
+        if !igIsVideo {
+            @igSingle = matchText("EmbeddedMediaImage[^>]*?src=\"https[^\"]+", pageText)
+            @igAll = "{igSingle}"
+        }
     }
     // فكّ ترميز الروابط داخل JSON/HTML
     @igA = replaceText("\\\\+/", "/", igAll, true, true)
     @igB = replaceText("\\\\+u0026", "&", igA, true, true)
     @igC = replaceText("\\\\+u0025", "%", igB, true, true)
-    @media = replaceText("&amp;", "&", igC, true, false)
+    @igMedia = replaceText("&amp;", "&", igC, true, false)
+    @igGot = matchText("https?://", igMedia)
+    if igGot {
+        @media = "{igMedia}"
+    } else {
+        // احتياط: خدمة kkinstagram تحوّل مباشرة إلى ملف المنشور (العنصر الأول) لمن يعرّف نفسه كبوت
+        @kk = downloadAs("https://kkinstagram.com/p/{igCode}/", {"User-Agent": "TelegramBot (like TwitterBot)"})
+        @dbg = "{dbg} kk0"
+        if kk {
+            // إن رجعت صفحة (لا ملف) فلها نصّ: كلمتان فأكثر أو إحدى هذه الكلمات؛ الملف لا نصّ له
+            @kkPage = matchText("(?i)\\S\\s+\\S|instagram|kkclip|html|error|log ?in", "{kk}")
+            @dbg = "{dbg}1"
+            if !kkPage {
+                savePhoto(kk)
+                showNotification("تم الحفظ في الصور ✅", "حفظ المقطع", false)
+                stop()
+            }
+        }
+    }
 }
 
-// ── ٤) Pinterest: المقطع إن وُجد، وإلا الصورة الأصلية للـ Pin نفسه ──
-@isPin = matchText("pin\\.it/|pinterest\\.", url)
+// ── ٤) Pinterest: بيانات الـ Pin من خدمة الودجت الرسمية (JSON) ──
 if isPin {
-    @pinPage = downloadURL("{url}")
-    @pinHTML = makeHTML(pinPage)
-    @pinText = "{pinHTML}"
-    @pinProbe = matchText("og:image|v1\\.pinimg\\.com/videos", pinText)
-    if !pinProbe {
-        @pinText = "{pinPage}"
+    @pinFromPage = matchText("(?<=/pin/)\\d\\d\\d\\d\\d+", pageText)
+    if pinFromPage {
+        @pinIDItem2 = getFirstItem(pinFromPage)
+        @pinID = "{pinIDItem2}"
     }
-    @pinVideo = matchText("https://v1\\.pinimg\\.com/videos/[^\"\\\\ ]+?\\.mp4", pinText)
-    if pinVideo {
-        @pinFirst = getFirstItem(pinVideo)
-        @media = "{pinFirst}"
+    @pid = downloadURL("https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids={pinID}")
+    @pinData = getValue(pid, "data")
+    @pinJSON = replaceText("\\\\+/", "/", "{pinData}", true, true)
+    @dbg = "{dbg} pin:{pinID}"
+    // المقطع: أول mp4 في البيانات (يشمل Idea Pins)، وإلا القيمة المباشرة
+    @pinMP4 = matchText("https://v1\\.pinimg\\.com/videos/[^\"\\\\ ]+?\\.mp4", pinJSON)
+    @pinVideos = getValue(pinData, "videos")
+    @pinVList = getValue(pinVideos, "video_list")
+    @pinV720 = getValue(pinVList, "V_720P")
+    @pinVURL = getValue(pinV720, "url")
+    @pinVid = matchText("\\A\\s*https://v1\\.pinimg\\.com/videos/[^\\s\"\\\\]+?\\.mp4", "{pinMP4} {pinVURL}")
+    if pinVid {
+        @media = "{pinVid}"
     } else {
-        // صورة og:image تحدّد الـ Pin، ومنها نأخذ مسار الملف ونبحث عن نسخته الأصلية
-        @pinOG = matchText("https://i\\.pinimg\\.com/\\d+x/[0-9a-f/]+\\.\\w+(?=\"[^>]*?og:image)", pinText)
-        @pinHash = replaceText("^[\\s\\S]*?i\\.pinimg\\.com/\\d+x/([0-9a-f/]+)\\.\\w+[\\s\\S]*$", "$1", "{pinOG}", true, true)
-        @pinOrig = matchText("https://i\\.pinimg\\.com/originals/{pinHash}\\.\\w+", pinText)
-        @pinBest = matchText("\\A\\s*https?://[^\\s\"<>\\\\]+", "{pinOrig} {pinOG}")
-        @media = "{pinBest}"
+        // الصورة: مسار الملف من أي مقاس، ثم نجرّب النسخة الأصلية بالامتدادات الممكنة
+        @pinImages = getValue(pinData, "images")
+        @pinI564 = getValue(pinImages, "564x")
+        @pinIURL = getValue(pinI564, "url")
+        @pinHashes = matchText("(?<=pinimg\\.com/\\d\\d\\dx/)[0-9a-f/]+(?=\\.\\w)", "{pinIURL} {pinJSON}")
+        if pinHashes {
+            @pinHashItem = getFirstItem(pinHashes)
+            @pinHash = "{pinHashItem}"
+            @pinBest = "-"
+            @pinExts = matchText("\\w+", "jpg png gif webp")
+            for pinExt in pinExts {
+                @pinHave = matchText("https", pinBest)
+                if !pinHave {
+                    @pinTry = downloadURL("https://i.pinimg.com/originals/{pinHash}.{pinExt}")
+                    // الامتداد الخطأ يرجّع رسالة رفض نصية؛ الصورة لا نصّ لها
+                    @pinDenied = matchText("(?i)access ?denied|error|html", "{pinTry}")
+                    if !pinDenied {
+                        @pinBest = "https://i.pinimg.com/originals/{pinHash}.{pinExt}"
+                    }
+                }
+            }
+            @pinHave = matchText("https", pinBest)
+            if !pinHave {
+                @pinBest = "https://i.pinimg.com/736x/{pinHash}.jpg"
+            }
+            @media = "{pinBest}"
+        }
     }
 }
 
@@ -137,7 +274,7 @@ if isX {
 // ── ٦) الحفظ: كل رابط مباشر في media كما هو بدون أي إعادة ترميز ──
 @found = matchText("https?://[^\\s\"<>\\\\]+", media)
 if !found {
-    showNotification("ما قدرت أطلع الملف من: {url}", "حفظ المقطع", false)
+    showNotification("ما قدرت أطلع الملف ({dbg}) من: {url}", "حفظ المقطع", false)
     stop()
 }
 for mediaURL in found {

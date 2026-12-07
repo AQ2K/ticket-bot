@@ -7,14 +7,25 @@
     python3 test_links.py اسم=<المنسوخ في الحافظة> ...
     python3 test_links.py "اسم=|<ما يُلصق في النافذة>"      (حافظة فارغة ثم لصق يدوي)
 يحتاج curl و ffprobe.
+
+ما لا نعرف سلوكه على الآيفون نجعله مفتاحاً، لنتأكد أن البدائل تعمل حين يفشل:
+    SIM_SRC=13      أيّ طرق قراءة مصدر الصفحة تنجح (١ HTML-نص، ٢ HTML-متغيّر، ٣ إعادة التسمية، ٤ Base64).
+                    الافتراضي: ولا واحدة (أسوأ حالة).
+    SIM_EXPAND=0    «توسيع الرابط» لا يرجّع شيئاً.
+    SIM_HEADERS=0   الترويسات المخصّصة تُهمَل.
+    SIM_DENY=.jpg   أي رابط يحوي هذا النص يرجّع رسالة رفض (لاختبار بدائل الامتداد).
 """
-import json, plistlib, re, subprocess, sys, tempfile, time
+import base64, html, json, os, plistlib, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 UA = "Shortcuts/3036.0.4.2 CFNetwork/1568.100.1 Darwin/24.0.0"
 PLIST = Path(__file__).with_name('save-clip.unsigned.plist')
 ACTIONS = plistlib.loads(PLIST.read_bytes())['WFWorkflowActions']
 SLOT = '\ufffc'  # موضع المتغيّر داخل النص
+SRC_OK = set(os.environ.get('SIM_SRC', ''))
+EXPAND_OK = os.environ.get('SIM_EXPAND', '1') != '0'
+HEADERS_OK = os.environ.get('SIM_HEADERS', '1') != '0'
+DENY = os.environ.get('SIM_DENY', '')
 TMP = Path(tempfile.mkdtemp(prefix='shortcut_test_'))
 
 
@@ -24,7 +35,11 @@ class File:
 
 
 class Page(str):
-    """ناتج «إحضار محتويات رابط» لصفحة HTML."""
+    """ناتج «إحضار محتويات رابط» لصفحة HTML: إذا حُوِّل إلى نص يعطي النص الظاهر لا المصدر."""
+
+    def rendered(self):
+        text = re.sub(r'(?is)<(script|style)\b.*?</\1>', ' ', self)
+        return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', text)).split())
 
 
 class Stop(Exception):
@@ -38,7 +53,9 @@ def as_text(items):
         if isinstance(it, (dict, list)):
             out.append(json.dumps(it, ensure_ascii=False).replace('/', '\\/'))
         elif isinstance(it, File):
-            out.append(it.path)
+            out.append('')  # الصورة/الفيديو لا نصّ له
+        elif isinstance(it, Page):
+            out.append(it.rendered())
         else:
             out.append(str(it))
     return '\n'.join(out)
@@ -84,18 +101,23 @@ class Run:
         return as_text(self.value(param))
 
     # ── الشبكة ──
-    def fetch(self, url):
+    def fetch(self, url, headers=()):
+        if DENY and DENY in url:
+            return ['<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>']
         self.n += 1
         path = TMP / f'f{self.n}'
-        r = subprocess.run(['curl', '-sS', '-L', '-m', '180', '-A', UA, '-o', str(path), '-w', '%{http_code}|%{content_type}', url],
-                           capture_output=True, text=True)
+        extra = [x for k, v in headers for x in ('-H', f'{k}: {v}')] if HEADERS_OK else []
+        r = subprocess.run(['curl', '-sS', '-L', '--compressed', '-m', '180', '-A', UA, *extra, '-o', str(path),
+                            '-w', '%{http_code}|%{content_type}', url], capture_output=True, text=True)
         code, _, ctype = r.stdout.partition('|')
         if not path.exists():
             raise Stop(f'خطأ نظام: تعذّر إحضار {url[:60]} ({r.stderr.strip()[:60]})')
         if 'json' in ctype:
             return [json.loads(path.read_text('utf-8', 'ignore'))]
-        if 'html' in ctype or ctype.startswith('text/'):
+        if 'html' in ctype:
             return [Page(path.read_text('utf-8', 'ignore'))]
+        if 'xml' in ctype or ctype.startswith('text/'):
+            return [path.read_text('utf-8', 'ignore')]
         return [File(str(path), ctype, path.stat().st_size)]
 
     # ── التنفيذ ──
@@ -168,17 +190,39 @@ class Run:
             elif kind == 'getitemfromlist':
                 out = self.value(p['WFInput'])[:1]
             elif kind == 'downloadurl':
-                out = self.fetch(self.text(p['WFURL']))
+                items = p.get('WFHTTPHeaders', {}).get('Value', {}).get('WFDictionaryFieldValueItems', [])
+                out = self.fetch(self.text(p['WFURL']), [(self.text(h['WFKey']), self.text(h['WFValue'])) for h in items])
             elif kind == 'getvalueforkey':
                 src = self.value(p['WFInput'])
                 got = src[0].get(p['WFDictionaryKey']) if src and isinstance(src[0], dict) else None
                 out = [] if got in (None, '', []) else (list(got) if isinstance(got, list) else [got])
             elif kind == 'gethtmlfromrichtext':
-                out = [as_text(self.value(p['WFInput']))]
+                src = self.value(p['WFInput'])
+                way = '1' if p['WFInput']['WFSerializationType'] == 'WFTextTokenString' else '2'
+                if way in SRC_OK and src and isinstance(src[0], Page):
+                    out = [str(src[0])]
+                else:  # HTML مُعاد توليده من النص الظاهر
+                    out = ['<html><body><p>' + html.escape(as_text(src)) + '</p></body></html>']
+            elif kind == 'setitemname':
+                src = self.value(p['WFInput'])
+                out = [str(src[0])] if '3' in SRC_OK and src and isinstance(src[0], Page) else src
+            elif kind == 'base64encode':
+                src = self.value(p['WFInput'])
+                if p.get('WFEncodeMode') == 'Decode':
+                    raw = base64.b64decode(as_text(src)).decode('utf-8', 'ignore')
+                    out = [raw if '4' in SRC_OK else Page(raw)]
+                else:
+                    data = Path(src[0].path).read_bytes() if src and isinstance(src[0], File) else str(src[0] if src else '').encode()
+                    out = [base64.b64encode(data).decode()]
+            elif kind == 'count':
+                out = [len(as_text(self.value(p['Input'])))]
             elif kind == 'url.expand':
-                r = subprocess.run(['curl', '-sS', '-L', '-m', '30', '-A', UA, '-o', '/dev/null', '-w', '%{url_effective}', self.text(p['URL'])],
-                                   capture_output=True, text=True)
-                out = [r.stdout or self.text(p['URL'])]
+                if EXPAND_OK:
+                    r = subprocess.run(['curl', '-sS', '-L', '-m', '30', '-A', UA, '-o', '/dev/null', '-w', '%{url_effective}',
+                                        as_text(self.value(p['URL']))], capture_output=True, text=True)
+                    out = [r.stdout or as_text(self.value(p['URL']))]
+                else:
+                    out = []
             elif kind == 'delay':
                 time.sleep(float(p.get('WFDelayTime', 1)))
             elif kind == 'savetocameraroll':
