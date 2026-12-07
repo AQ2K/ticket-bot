@@ -3,7 +3,6 @@
 #define glyph downloadArrow
 #define inputs url, text, richtext, webpage
 #define from sharesheet
-#define noinput getclipboard
 #define version 17
 
 #include 'actions/scripting'
@@ -17,33 +16,36 @@ action 'detect.link' linksFrom(variable input: 'WFInput'): array
 // "Make HTML from Rich Text" ← مصدر الصفحة كنص
 action 'gethtmlfromrichtext' htmlSource(variable input: 'WFInput'): text
 
-@links = linksFrom(ShortcutInput)
-@first = getFirstItem(links)
-@url = "{first}"
+// ملاحظة: كل الفحوص هنا على نواتج قوائم (روابط/مطابقات) وليس على نص فارغ،
+// لأن النص الفارغ في «الاختصارات» قد يُحسب «له قيمة» فيتجاوز الفحص.
 
-// يعمل من مركز التحكم على الرابط المنسوخ — بدون رابط ننبّه ونتوقف فوراً
-if !url {
-    showNotification("انسخ رابط المقطع أول، ثم اضغط الزر.", "حفظ المقطع", false)
+// الرابط: من المشاركة إن وُجد، وإلا من الحافظة (الرابط المنسوخ) — نقرأ الحافظة صراحةً
+@source = "{ShortcutInput} {Clipboard}"
+@links = linksFrom(source)
+if !links {
+    showNotification("ما لقيت رابط منسوخ. انسخ رابط المقطع أول ثم اضغط الزر.", "حفظ المقطع", false)
     stop()
 }
+@first = getFirstItem(links)
+@url = "{first}"
+@direct = "-"
 
-@direct = ""
-
-// ── TikTok: النسخة الأصلية بدون علامة ──
+// ── TikTok: النسخة الأصلية بدون علامة (HD أولاً ثم العادية) ──
 if url contains "tiktok.com" {
     @tk = downloadURL("https://www.tikwm.com/api/?hd=1&url={url}")
-    @direct = getValue(tk, "data.hdplay")
-    if !direct {
-        @direct = getValue(tk, "data.play")
-    }
+    @tkData = getValue(tk, "data")
+    @hd = getValue(tkData, "hdplay")
+    @sd = getValue(tkData, "play")
+    @direct = "{hd} {sd}"
     // الخدمة المجانية تقبل طلباً واحداً في الثانية — محاولة ثانية بعد لحظة
-    if !direct {
+    @tkOK = matchText("https?://", direct)
+    if !tkOK {
         wait(2)
         @tk = downloadURL("https://www.tikwm.com/api/?hd=1&url={url}")
-        @direct = getValue(tk, "data.hdplay")
-        if !direct {
-            @direct = getValue(tk, "data.play")
-        }
+        @tkData = getValue(tk, "data")
+        @hd = getValue(tkData, "hdplay")
+        @sd = getValue(tkData, "play")
+        @direct = "{hd} {sd}"
     }
 }
 
@@ -70,7 +72,7 @@ if isPin {
     @pinPage = downloadURL(url)
     @pinHTML = htmlSource(pinPage)
     @pinVideo = matchText("https://v1\\.pinimg\\.com/videos/[^\"\\\\ ]+?\\.mp4", pinHTML)
-    @direct = getFirstItem(pinVideo)
+    @direct = "{pinVideo}"
 }
 
 // ── X / تويتر: أعلى جودة ──
@@ -79,11 +81,14 @@ if isX {
     @direct = replaceText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", "https://d.fxtwitter.com/", url, true, true)
 }
 
-if !direct {
+// أول رابط صالح من الناتج — وإن لم يوجد ننبّه ونتوقف
+@found = matchText("https?://[^\\s\"<>]+", direct)
+if !found {
     showNotification("ما قدرت أطلع المقطع من الرابط المنسوخ. تأكد أنه مقطع عام من تيك توك أو إنستقرام أو تويتر أو بنترست.", "حفظ المقطع", false)
     stop()
 }
+@final = getFirstItem(found)
 
-@file = downloadURL("{direct}")
+@file = downloadURL("{final}")
 savePhoto(file)
 showNotification("تم حفظ المقطع في الصور ✅", "حفظ المقطع", false)
