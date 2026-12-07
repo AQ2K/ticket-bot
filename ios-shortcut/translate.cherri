@@ -1,0 +1,49 @@
+#define name ترجمة المنسوخ
+#define color purple
+#define glyph globe
+#define inputs text, richtext
+#define from sharesheet
+#define version 17
+
+#include 'actions/scripting'
+#include 'actions/text'
+#include 'actions/sharing'
+
+// «ترجمة النص» بدون تحديد لغة المصدر ← يبقى افتراضي النظام (اكتشاف اللغة)
+action 'text.translate' translateTo(text text: 'WFInputText', language to: 'WFSelectedLanguage')
+
+// ── ١) النص: من المشاركة، وإلا من الحافظة، وإلا نطلب كتابته ──
+// الفحوص على ناتج «مطابقة النص» لأن النص الفارغ «له قيمة» في الاختصارات
+@text = "{ShortcutInput}"
+@has = matchText("\\S", text)
+if !has {
+    @text = "{Clipboard}"
+    @has = matchText("\\S", text)
+}
+if !has {
+    @typed = prompt("اكتب أو الصق النص اللي تبي تترجمه")
+    @text = "{typed}"
+    @has = matchText("\\S", text)
+}
+if !has {
+    showNotification("ما فيه نص أترجمه", "ترجمة المنسوخ", false)
+    stop()
+}
+
+// ── ٢) الاتجاه: إذا أول حرف في النص عربي نترجم للإنجليزي، وغير ذلك للعربي ──
+@isArabic = matchText("\\A[\\W\\d_]*[ء-ي]", text)
+if isArabic {
+    @out = translateTo(text, "en_US")
+} else {
+    @out = translateTo(text, "ar_AE")
+}
+
+// ── ٣) النتيجة: تُنسخ للحافظة وتُعرض ──
+@result = "{out}"
+@ok = matchText("\\S", result)
+if !ok {
+    showNotification("ما طلعت ترجمة. تأكد من الاتصال بالإنترنت أو حمّل اللغة من تطبيق «الترجمة».", "ترجمة المنسوخ", false)
+    stop()
+}
+setClipboard(result)
+alert("{result}", "الترجمة (انتسخت)")

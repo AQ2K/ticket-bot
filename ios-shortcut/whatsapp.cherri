@@ -1,0 +1,74 @@
+#define name واتساب بدون حفظ
+#define color green
+#define glyph chatBubble
+#define inputs text, url, richtext
+#define from sharesheet
+#define version 17
+
+#include 'actions/scripting'
+#include 'actions/text'
+#include 'actions/web'
+
+// مفتاح الدولة الذي يُضاف للأرقام المحلية المكتوبة بدون مفتاح (الكويت)
+@country = "965"
+
+// ── ١) الرقم: من المشاركة، وإلا من الحافظة، وإلا نطلب كتابته ──
+// رقم الهاتف = ٧ أرقام فأكثر (غربية أو هندية) بينها مسافات/أقواس/شرطات، وقد يبدأ بـ +
+// نحذف أولاً علامات الاتجاه المخفية التي تُنسخ مع الأرقام من بعض التطبيقات
+@shared = replaceText("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]", "", "{ShortcutInput}", true, true)
+@src = "{shared}"
+@cands = matchText("[+]?[0-9٠-٩](?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])+", src)
+if !cands {
+    @copied = replaceText("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]", "", "{Clipboard}", true, true)
+    @src = "{copied}"
+    @cands = matchText("[+]?[0-9٠-٩](?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])+", src)
+}
+if !cands {
+    @typed = prompt("اكتب أو الصق الرقم")
+    @src = "{typed}"
+    @cands = matchText("[+]?[0-9٠-٩](?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])(?:[ \\u00A0().\\-]*[0-9٠-٩])+", src)
+}
+if !cands {
+    showNotification("ما لقيت رقم في: {src}", "واتساب بدون حفظ", false)
+    stop()
+}
+@first = getFirstItem(cands)
+@num = "{first}"
+
+// ── ٢) الأرقام الهندية (٠-٩) إلى غربية ──
+@indic = matchText("[٠-٩]", num)
+if indic {
+    @num = replaceText("٠", "0", num, true, false)
+    @num = replaceText("١", "1", num, true, false)
+    @num = replaceText("٢", "2", num, true, false)
+    @num = replaceText("٣", "3", num, true, false)
+    @num = replaceText("٤", "4", num, true, false)
+    @num = replaceText("٥", "5", num, true, false)
+    @num = replaceText("٦", "6", num, true, false)
+    @num = replaceText("٧", "7", num, true, false)
+    @num = replaceText("٨", "8", num, true, false)
+    @num = replaceText("٩", "9", num, true, false)
+}
+
+// ── ٣) الصيغة الدولية بدون + ──
+@clean = replaceText("[^0-9+]", "", num, true, true)
+@wa = "-"
+@intl = matchText("\\A(?:\\+|00)", clean)
+if intl {
+    // يبدأ بـ + أو 00 ← فيه مفتاح دولة
+    @wa = replaceText("\\A(?:\\+|00)|\\+", "", clean, true, true)
+} else {
+    @digits = replaceText("\\+", "", clean, true, true)
+    // ١١ رقماً فأكثر ← فيه مفتاح دولة بدون +
+    @long = matchText("\\A\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d", digits)
+    if long {
+        @wa = "{digits}"
+    } else {
+        // رقم محلي ← نحذف الصفر البادئ ونضيف مفتاح الدولة
+        @local = replaceText("\\A0+", "", digits, true, true)
+        @wa = "{country}{local}"
+    }
+}
+
+// ── ٤) فتح المحادثة ──
+openURL("https://wa.me/{wa}")

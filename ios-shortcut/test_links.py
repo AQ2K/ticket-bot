@@ -14,12 +14,14 @@
     SIM_EXPAND=0    «توسيع الرابط» لا يرجّع شيئاً.
     SIM_HEADERS=0   الترويسات المخصّصة تُهمَل.
     SIM_DENY=.jpg   أي رابط يحوي هذا النص يرجّع رسالة رفض (لاختبار بدائل الامتداد).
+    SIM_PLIST=whatsapp.unsigned.plist   اختصار آخر من هذا المجلد بدل «حفظ المقطع».
+                    («ترجمة النص» تُحاكى بوسم اللغة فقط، و«فتح الرابط» يُسجَّل ولا يُفتح.)
 """
 import base64, html, json, os, plistlib, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 UA = "Shortcuts/3036.0.4.2 CFNetwork/1568.100.1 Darwin/24.0.0"
-PLIST = Path(__file__).with_name('save-clip.unsigned.plist')
+PLIST = Path(__file__).with_name(os.environ.get('SIM_PLIST', 'save-clip.unsigned.plist'))
 ACTIONS = plistlib.loads(PLIST.read_bytes())['WFWorkflowActions']
 SLOT = '\ufffc'  # موضع المتغيّر داخل النص
 SRC_OK = set(os.environ.get('SIM_SRC', ''))
@@ -225,6 +227,14 @@ class Run:
                     out = []
             elif kind == 'delay':
                 time.sleep(float(p.get('WFDelayTime', 1)))
+            elif kind == 'text.translate':
+                out = [f"[→{p['WFSelectedLanguage']}] " + self.text(p['WFInputText'])]
+            elif kind == 'setclipboard':
+                self.notes.append('حافظة: ' + as_text(self.value(p['WFInput'])))
+            elif kind == 'alert':
+                self.notes.append(f"تنبيه «{self.text(p['WFAlertActionTitle'])}»: " + self.text(p['WFAlertActionMessage']))
+            elif kind == 'openurl':
+                self.notes.append('فتح: ' + self.text(p['WFInput']))
             elif kind == 'savetocameraroll':
                 for item in self.value(p['WFInput']):
                     if not isinstance(item, File) or not (item.ctype.startswith('video/') or item.ctype.startswith('image/')):
