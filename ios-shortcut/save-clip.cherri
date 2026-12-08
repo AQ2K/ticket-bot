@@ -32,13 +32,6 @@ action 'downloadurl' downloadAs(text url: 'WFURL', dictionary! headers: 'WFHTTPH
     "ShowHeaders": true
 }
 
-// طلب POST بجسم JSON وترويسات ظاهرة (يوتيوب)
-action 'downloadurl' postJSON(text url: 'WFURL', dictionary! body: 'WFJSONValues', dictionary! headers: 'WFHTTPHeaders') {
-    "WFHTTPMethod": "POST",
-    "WFHTTPBodyType": "JSON",
-    "ShowHeaders": true
-}
-
 // ── ١) الرابط: من المشاركة، وإلا من الحافظة، وإلا نطلب لصقه ──
 @source = "{ShortcutInput} {Clipboard}"
 @links = matchText("https?://[^\\s\"<>\\\\]+", source)
@@ -84,8 +77,12 @@ if url contains "tiktok.com" {
 
 // ── ٣) Instagram (تحضير): كود المنشور وصفحة التضمين ──
 @igCode = "-"
-if url contains "instagram.com/stories/" {
-    showNotification("ستوري إنستقرام ما ينحفظ: إنستقرام ما يعرضه إلا بتسجيل دخول.", "حفظ المقطع", false)
+// الستوري والهايلايت لا يُعرضان إلا بتسجيل دخول ← نفتح الرابط في سفاري ليُحفظ باختصار «ستوري إنستا»
+@igStory = matchText("instagram\\.com/(?:stories|s)/", url)
+if igStory {
+    showNotification("الستوري ينحفظ من سفاري: بعد ما يفتح اضغط مشاركة ← «ستوري إنستا».", "حفظ المقطع", false)
+    @igSafari = replaceText("\\Ahttps?://", "x-safari-https://", "{url}", true, true)
+    openURL("{igSafari}")
     stop()
 }
 if url contains "instagram.com" {
@@ -123,13 +120,6 @@ if isPin {
         @pageURL = "{url}"
         @pageProbe = "/pin/\\d\\d\\d\\d\\d+"
     }
-}
-
-// ── ٥) Snapchat (تحضير): كل شيء في صفحة الرابط نفسها ──
-@isSnap = matchText("snapchat\\.com/", url)
-if isSnap {
-    @pageURL = "{url}"
-    @pageProbe = "og:video|sc-cdn\\.net"
 }
 
 // ── قراءة مصدر الصفحة: أربع طرق بالتتابع حتى يظهر فيها ما نبحث عنه ──
@@ -262,140 +252,7 @@ if isPin {
     }
 }
 
-// ── ٥) Snapchat: Spotlight (مقطع مفرد) أو ستوري/هايلايت حساب عام ──
-if isSnap {
-    // مصدر الصفحة لم يُقرأ على الجهاز ← نطلبه داخل JSON من خدمة Jina Reader
-    @snapReadable = matchText("sc-cdn\\.net", pageText)
-    if !snapReadable {
-        @snapPlain = matchText("\\Ahttps://[^?#\\s]+", url)
-        @jn = downloadAs("https://r.jina.ai/{snapPlain}", {"Accept": "application/json", "X-Return-Format": "html"})
-        @jnData = getValue(jn, "data")
-        @jnHTML = getValue(jnData, "html")
-        @pageText = "{jnHTML}"
-        @jnOK = matchText("sc-cdn\\.net", pageText)
-        if !jnOK {
-            @pageText = "{jn}"
-        }
-        @dbg = "{dbg} jn"
-    }
-    // (أ) المقطع المفرد (Spotlight): رابط og:video
-    @snapShared = "-"
-    @snapOG = matchText("(?<=og:video\" content=\")https[^\"]+", pageText)
-    if snapOG {
-        @snapOGItem = getFirstItem(snapOG)
-        @snapShared = replaceText("&amp;", "&", "{snapOGItem}", true, false)
-    }
-    @snapHas = matchText("https", snapShared)
-    if snapHas {
-        // رابط المشاركة (مقاس 27) عليه علامة سناب؛ نفس الملف بمقاس 1034 بدون علامة وبدون خيارات
-        @snapBase = matchText("\\Ahttps://[^?\\s]+", snapShared)
-        @snapClean = replaceText("(?<=[A-Za-z0-9_-])\\.27(?=\\.|$)", ".1034", "{snapBase}", true, true)
-        @snapIsClean = matchText("\\.1034", snapClean)
-        if snapIsClean {
-            @snapTry = downloadURL("{snapClean}")
-            // إن لم تتوفر النسخة يرجّع الخادم رسالة خطأ نصية؛ الملف لا نصّ له
-            @snapBad = matchText("(?i)error|denied|nosuchkey|not ?found|html", "{snapTry}")
-            if !snapBad {
-                savePhoto(snapTry)
-                showNotification("تم الحفظ في الصور ✅", "حفظ المقطع", false)
-                stop()
-            }
-        }
-        // لا نسخة نظيفة ← نحفظ نسخة المشاركة كما هي
-        @media = "{snapShared}"
-    } else {
-        // (ب) الستوري الحالي: التسلسل الذي يسبقه رابط الستوري (الهايلايتات في صفحة الحساب لا يسبقها رابط)
-        @snapSeg = "-"
-        @snapStory = matchText("href\\\\*\":\\\\*\"[^\"\\\\]+\\\\*\",\\\\*\"playback\\\\*\":.\\\\*\"kind\\\\*\":\\\\*\"story\\\\*\",\\\\*\"sequence\\\\*\":.\\\\*\"items\\\\*\":\\[.*?\\],\\\\*\"endedPolicy", pageText)
-        if snapStory {
-            @snapStoryItem = getFirstItem(snapStory)
-            @snapSeg = "{snapStoryItem}"
-            // الرابط يفتح على سنابة بعينها ← نحفظها وحدها؛ رابط الحساب ← الستوري كله
-            @snapOpen = matchText("(?<=openAtSnapId\\\\\":\\\\\")[A-Za-z0-9_-]+", pageText)
-            if snapOpen {
-                @snapOpenItem = getFirstItem(snapOpen)
-                @snapOne = matchText("{snapOpenItem}\\\\*\",\\\\*\"src\\\\*\":\\\\*\"https(?:[^\"\\\\]|\\\\u0026)+", "{snapSeg}")
-                if snapOne {
-                    @snapOneItem = getFirstItem(snapOne)
-                    @snapSeg = "{snapOneItem}"
-                }
-            }
-        } else {
-            // (ج) صفحة هايلايت: فيها تسلسل واحد هو المطلوب
-            @snapHL = matchText("testid\\\\*\":\\\\*\"highlight-page", pageText)
-            if !snapHL {
-                @snapHL = matchText("/highlight/", url)
-            }
-            if snapHL {
-                @snapSeqs = matchText("sequence\\\\*\":.\\\\*\"items\\\\*\":\\[.*?\\],\\\\*\"endedPolicy", pageText)
-                if snapSeqs {
-                    @snapSeqItem = getFirstItem(snapSeqs)
-                    @snapSeg = "{snapSeqItem}"
-                }
-            }
-        }
-        @snapItems = matchText("(?<=src\\\\\":\\\\\")https(?:[^\"\\\\]|\\\\u0026)+", snapSeg)
-        if snapItems {
-            @snapList = replaceText("\\\\+u0026", "&", "{snapItems}", true, true)
-            // أول ٣٠ عنصراً فقط (بعض الهايلايتات فيها عشرات)
-            @snapFirst = matchText("\\A\\s*\\S+(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?", snapList)
-            @media = "{snapFirst}"
-        } else {
-            // مصدر الصفحة مقروء فعلاً (فيه بيانات الموقع) لكن بلا مقطع ولا ستوري
-            @snapSeen = matchText("__next_f", pageText)
-            if snapSeen {
-                showNotification("ما لقيت مقطع ولا ستوري معروض في هذا الرابط. الستوري ينحفظ للحسابات العامة فقط، وللهايلايت انسخ رابط الهايلايت نفسه.", "حفظ المقطع", false)
-                stop()
-            }
-        }
-    }
-}
-
-// ── ٦) YouTube (تجريبي): الملف الجاهز بصوته (360p) للمقاطع الأقل من ٨ دقائق والشورتس ──
-@isYT = matchText("youtube\\.com/|youtu\\.be/", url)
-if isYT {
-    @ytIDs = matchText("(?:(?<=[?&]v=)|(?<=youtu\\.be/)|(?<=/shorts/)|(?<=/live/)|(?<=/embed/))[A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-]", url)
-    if ytIDs {
-        @ytIDItem = getFirstItem(ytIDs)
-        @ytID = "{ytIDItem}"
-        // واجهة المشغّل بهوية تطبيق يُعطى روابط مباشرة
-        @ytUA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-        @yt = postJSON("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {"videoId": "{ytID}", "contentCheckOk": true, "racyCheckOk": true, "context": {"client": {"clientName": "ANDROID_VR", "clientVersion": "1.60.19", "deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32, "hl": "en", "gl": "US"}}}, {"User-Agent": "{ytUA}", "X-Youtube-Client-Name": "28", "X-Youtube-Client-Version": "1.60.19"})
-        @ytPlay = getValue(yt, "playabilityStatus")
-        @ytStatus = getValue(ytPlay, "status")
-        @ytDetails = getValue(yt, "videoDetails")
-        @ytLen = getValue(ytDetails, "lengthSeconds")
-        @dbg = "yt:{ytStatus}/{ytLen}"
-        // المدة بالثواني: نقبل 0–479 فقط
-        @ytHasLen = matchText("\\d", "{ytLen}")
-        @ytShort = matchText("\\A(?:\\d|\\d\\d|[1-3]\\d\\d|4[0-7]\\d)$", "{ytLen}")
-        if ytHasLen {
-            if !ytShort {
-                showNotification("المقطع ٨ دقايق أو أكثر، ما راح أحفظه.", "حفظ المقطع", false)
-                stop()
-            }
-        }
-        @ytStream = getValue(yt, "streamingData")
-        @ytFormats = getValue(ytStream, "formats")
-        @ytDirect = getValue(ytFormats, "url")
-        @ytText = replaceText("\\\\+/", "/", "{ytFormats}", true, true)
-        @ytURLs = matchText("https://[^\"\\s\\\\]+/videoplayback[^\"\\s\\\\]+", "{ytDirect} {ytText}")
-        if ytURLs {
-            // التنزيل بنفس هوية التطبيق التي طُلب بها الرابط
-            @ytFirst = getFirstItem(ytURLs)
-            @ytFile = downloadAs("{ytFirst}", {"User-Agent": "{ytUA}"})
-            @ytBad = matchText("(?i)error|denied|forbidden|html", "{ytFile}")
-            if !ytBad {
-                savePhoto(ytFile)
-                showNotification("تم الحفظ في الصور ✅", "حفظ المقطع", false)
-                stop()
-            }
-            @dbg = "{dbg} dl"
-        }
-    }
-}
-
-// ── ٧) X / تويتر: المقطع بأعلى جودة، أو كل صور التغريدة بحجمها الأصلي ──
+// ── ٥) X / تويتر: المقطع بأعلى جودة، أو كل صور التغريدة بحجمها الأصلي ──
 @isX = matchText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", url)
 if isX {
     // تحويل مباشر لأول وسيط في التغريدة (أعلى جودة للمقطع)
@@ -422,7 +279,7 @@ if isX {
     }
 }
 
-// ── ٨) الحفظ: كل رابط مباشر في media كما هو بدون أي إعادة ترميز ──
+// ── ٦) الحفظ: كل رابط مباشر في media كما هو بدون أي إعادة ترميز ──
 @found = matchText("https?://[^\\s\"<>\\\\]+", media)
 if !found {
     showNotification("ما قدرت أطلع الملف ({dbg}) من: {url}", "حفظ المقطع", false)

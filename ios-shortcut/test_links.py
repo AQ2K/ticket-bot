@@ -17,6 +17,9 @@
     SIM_MOCK=youtubei=/path/resp.json   أي طلب يحوي النص يُجاب من ملف JSON محلي (لخدمة تحجب خادم الاختبار).
     SIM_PLIST=whatsapp.unsigned.plist   اختصار آخر من هذا المجلد بدل «حفظ المقطع».
                     («ترجمة النص» تُحاكى بوسم اللغة فقط، و«فتح الرابط» يُسجَّل ولا يُفتح.)
+    SIM_JS=page.json    صفحة سفاري وهمية لإجراء «تشغيل JavaScript على صفحة الويب» (يحتاج node):
+                    {"url", "cookie", "html", "responses": {"<جزء من الرابط>": {"status", "body"}},
+                     "video": "<src>", "imgs": [{"src", "w", "h"}]}  — انظر ig-story.sample.json
 """
 import base64, html, json, os, plistlib, re, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -30,7 +33,52 @@ EXPAND_OK = os.environ.get('SIM_EXPAND', '1') != '0'
 HEADERS_OK = os.environ.get('SIM_HEADERS', '1') != '0'
 DENY = os.environ.get('SIM_DENY', '')
 MOCK = dict(x.split('=', 1) for x in os.environ.get('SIM_MOCK', '').split(',') if '=' in x)
+JS_PAGE = os.environ.get('SIM_JS', '')
 TMP = Path(tempfile.mkdtemp(prefix='shortcut_test_'))
+
+# صفحة سفاري وهمية: location و document و fetch من ملف الوصف، و completion يطبع الناتج
+PAGE_HARNESS = r"""
+const fs = require('fs');
+const sc = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const js = fs.readFileSync(process.argv[3], 'utf8');
+const u = new URL(sc.url);
+const location = {href: u.href, hostname: u.hostname, pathname: u.pathname, search: u.search};
+const img = i => ({src: i.src, currentSrc: i.src, naturalWidth: i.w, naturalHeight: i.h});
+const video = sc.video === undefined ? null
+  : {currentSrc: sc.video, src: sc.video, querySelector: () => (sc.source ? {src: sc.source} : null)};
+const document = {
+  cookie: sc.cookie || '',
+  documentElement: {innerHTML: sc.html || ''},
+  querySelector: q => (q === 'video' ? video : null),
+  querySelectorAll: q => (q === 'img' ? (sc.imgs || []).map(img) : []),
+};
+const calls = [];
+const fetch = async url => {
+  calls.push(url);
+  for (const key of Object.keys(sc.responses || {})) {
+    if (!url.includes(key)) continue;
+    const r = sc.responses[key];
+    if (r.fail) throw new TypeError('Load failed');
+    return {status: r.status || 200, text: async () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body))};
+  }
+  return {status: 404, text: async () => '<html>Page Not Found</html>'};
+};
+const completion = value => { console.log(JSON.stringify({value, calls})); process.exit(0); };
+new Function('location', 'document', 'fetch', 'completion', js)(location, document, fetch, completion);
+"""
+
+
+def run_page_js(code):
+    if not JS_PAGE:
+        raise Stop('خطأ نظام: «تشغيل JavaScript على صفحة الويب» يحتاج صفحة سفاري (SIM_JS)')
+    (TMP / 'harness.js').write_text(PAGE_HARNESS, encoding='utf-8')
+    (TMP / 'page.js').write_text(code, encoding='utf-8')
+    r = subprocess.run(['node', str(TMP / 'harness.js'), JS_PAGE, str(TMP / 'page.js')], capture_output=True, text=True, timeout=30)
+    if r.returncode or not r.stdout.strip():
+        raise Stop('خطأ نظام: السكربت لم يكتمل — ' + (r.stderr.strip().split('\n')[-1] if r.stderr else 'بلا ناتج'))
+    got = json.loads(r.stdout)
+    print('      طلبات السكربت:', ' | '.join(got['calls']) or '—')
+    return got['value']
 
 
 class File:
@@ -256,6 +304,8 @@ class Run:
                 self.notes.append('حافظة: ' + as_text(self.value(p['WFInput'])))
             elif kind == 'alert':
                 self.notes.append(f"تنبيه «{self.text(p['WFAlertActionTitle'])}»: " + self.text(p['WFAlertActionMessage']))
+            elif kind == 'runjavascriptonwebpage':
+                out = [run_page_js(p['WFJavaScript'])]
             elif kind == 'openurl':
                 self.notes.append('فتح: ' + self.text(p['WFInput']))
             elif kind == 'savetocameraroll':

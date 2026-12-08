@@ -1,0 +1,46 @@
+#define name ستوري إنستا
+#define color purple
+#define glyph downloadArrow
+#define inputs webpage
+#define from sharesheet
+#define noinput stopwith "افتح الستوري في سفاري (وأنت مسجّل دخولك في instagram.com) ثم اضغط مشاركة ← «ستوري إنستا»."
+#define version 17
+
+#include 'actions/scripting'
+#include 'actions/web'
+#include 'actions/text'
+#include 'actions/photos'
+
+// يحفظ ستوري أو هايلايت إنستقرام من صفحته المفتوحة في سفاري.
+// الجلسة تبقى داخل سفاري: السكربت يعمل في الصفحة نفسها ويطلب بيانات الستوري من موقع
+// إنستقرام بجلسة المستخدم، ثم يرجّع روابط الملفات المباشرة فقط. الاختصار لا يرى كلمة السر
+// ولا ملفات تعريف الارتباط.
+
+// «تشغيل JavaScript على صفحة الويب» بمُدخل هو صفحة سفاري القادمة من المشاركة
+action 'runjavascriptonwebpage' runJS(variable input: 'WFInput', text javascript: 'WFJavaScript')
+
+// نص السكربت في ig-story.js، ويُحقن مكان هذه العلامة بعد البناء (inject_js.py)، لأن أقواس
+// JavaScript المعقوفة تُفسَّر في نصوص Cherri كمتغيّرات.
+@res = runJS(ShortcutInput, "IG_STORY_JS")
+@text = "{res}"
+@found = matchText("https?://[^\\s\"<>\\\\]+", text)
+if !found {
+    @code = matchText("@@.*", text)
+    @notIG = matchText("@@nohost", text)
+    @loggedOut = matchText("@@out", text)
+    if notIG {
+        showNotification("هذي مو صفحة إنستقرام. افتح الستوري في سفاري ثم مشاركة ← «ستوري إنستا».", "ستوري إنستا", false)
+        stop()
+    }
+    if loggedOut {
+        showNotification("مو مسجّل دخول: افتح instagram.com في سفاري وسجّل دخولك مرة وحدة، ثم جرّب. ({code})", "ستوري إنستا", false)
+        stop()
+    }
+    showNotification("ما لقيت ستوري في هذي الصفحة. ({code})", "ستوري إنستا", false)
+    stop()
+}
+for mediaURL in found {
+    @file = downloadURL("{mediaURL}")
+    savePhoto(file)
+}
+showNotification("تم الحفظ في الصور ✅", "ستوري إنستا", false)

@@ -1,0 +1,863 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>WFWorkflowActions</key>
+	<array>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.runjavascriptonwebpage</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>CustomOutputName</key>
+				<string>RunJS</string>
+				<key>UUID</key>
+				<string>2741d652-92f0-4098-9c6b-5dd4cffb25fc</string>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>Type</key>
+						<string>ExtensionInput</string>
+						<key>VariableName</key>
+						<string>ShortcutInput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFJavaScript</key>
+				<string>(async function () {
+  var out = [], dbg = [], done = false;
+  function finish() {
+    if (done) return;
+    done = true;
+    completion(out.join("\n") + "\n@@" + dbg.join(",").replace(/http/g, "h_ttp"));
+  }
+  setTimeout(finish, 9000);
+  try {
+    if (!/(^|\.)instagram\.com$/.test(location.hostname)) { dbg.push("nohost"); finish(); return; }
+    dbg.push(/ds_user_id=\d/.test(document.cookie) ? "in" : "out");
+    var html = document.documentElement.innerHTML;
+    var app = html.match(/"X-IG-App-ID":"(\d+)"/);
+    var H = { "X-IG-App-ID": app ? app[1] : "1217981644879628", "X-Requested-With": "XMLHttpRequest" };
+    var get = async function (u) {
+      var r = await fetch(u, { headers: H, credentials: "include" });
+      dbg.push(r.status);
+      return await r.text();
+    };
+    var p = location.pathname, reel = "", pk = "";
+    var m = p.match(/\/stories\/highlights\/(\d+)/);
+    if (m) reel = "highlight:" + m[1];
+    var s = p.match(/^\/s\/([A-Za-z0-9+\/=_-]+)/);
+    if (!reel &amp;&amp; s) {
+      try {
+        var hm = atob(s[1].replace(/-/g, "+").replace(/_/g, "/")).match(/^highlight:\d+/);
+        if (hm) reel = hm[0];
+      } catch (e) {}
+    }
+    var smi = (new URLSearchParams(location.search).get("story_media_id") || "").match(/^(\d+)_(\d+)/);
+    if (smi) { pk = smi[1]; if (!reel) reel = smi[2]; }
+    var u = p.match(/\/stories\/([^\/]+)\/?(\d+)?/);
+    if (u &amp;&amp; u[1] !== "highlights") {
+      if (u[2]) pk = u[2];
+      if (!reel) {
+        var a = html.match(/StoriesPage_(\d+)/);
+        if (!a) { try { dbg.push("h"); a = (await get(p)).match(/StoriesPage_(\d+)/); } catch (e) { dbg.push("eh"); } }
+        if (!a) {
+          try {
+            dbg.push("w");
+            var w = JSON.parse(await get("/api/v1/users/web_profile_info/?username=" + encodeURIComponent(u[1])));
+            a = [0, String(w.data.user.id)];
+          } catch (e) { dbg.push("ew"); }
+        }
+        if (a) reel = a[1];
+      }
+    }
+    if (reel) {
+      try {
+        var t = await get("/api/v1/feed/reels_media/?reel_ids=" + encodeURIComponent(reel));
+        var j = JSON.parse(t.replace(/"pk":(\d+)/g, "\"pk\":\"$1\""));
+        var R = (j.reels &amp;&amp; j.reels[reel]) || (j.reels_media &amp;&amp; j.reels_media[0]) || {};
+        var items = R.items || [];
+        dbg.push("n" + items.length);
+        var pick = items.filter(function (it) {
+          return pk &amp;&amp; (String(it.pk) === pk || String(it.id || "").split("_")[0] === pk);
+        });
+        if (!pick.length) { pick = items; if (pk &amp;&amp; items.length) dbg.push("all"); }
+        pick.slice(0, 30).forEach(function (it) {
+          var v = it.video_versions &amp;&amp; it.video_versions[0] &amp;&amp; it.video_versions[0].url;
+          var c = it.image_versions2 &amp;&amp; it.image_versions2.candidates &amp;&amp; it.image_versions2.candidates[0] &amp;&amp; it.image_versions2.candidates[0].url;
+          if (v || c) out.push(v || c);
+        });
+      } catch (e) { dbg.push("er:" + e); }
+    } else dbg.push("noreel");
+    if (!out.length) {
+      try {
+        var vid = document.querySelector("video");
+        var src = vid ? (vid.currentSrc || vid.src || "") : "";
+        var so = vid ? vid.querySelector("source") : null;
+        if (!/^https?:/.test(src) &amp;&amp; so &amp;&amp; /^https?:/.test(so.src || "")) src = so.src;
+        if (/^https?:/.test(src)) out.push(src);
+        else if (vid) dbg.push("blob");
+        else {
+          var best = "", area = 0;
+          document.querySelectorAll("img").forEach(function (i) {
+            var x = i.currentSrc || i.src || "", ar = i.naturalWidth * i.naturalHeight;
+            if (/cdninstagram|fbcdn/.test(x) &amp;&amp; i.naturalWidth &gt;= 400 &amp;&amp; ar &gt; area) { best = x; area = ar; }
+          });
+          if (best) out.push(best);
+        }
+        dbg.push("dom" + out.length);
+      } catch (e) { dbg.push("ed"); }
+    }
+  } catch (e) { dbg.push("e:" + e); }
+  finish();
+})();</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setvariable</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>OutputName</key>
+						<string>RunJS</string>
+						<key>OutputUUID</key>
+						<string>2741d652-92f0-4098-9c6b-5dd4cffb25fc</string>
+						<key>Type</key>
+						<string>ActionOutput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFSerializationType</key>
+				<string>WFTextTokenAttachment</string>
+				<key>WFVariableName</key>
+				<string>res</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.gettext</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>CustomOutputName</key>
+				<string>Text</string>
+				<key>UUID</key>
+				<string>c7ec931b-58c0-4725-8ffd-7f33590fbe32</string>
+				<key>WFTextActionText</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>attachmentsByRange</key>
+						<dict>
+							<key>{0, 1}</key>
+							<dict>
+								<key>Type</key>
+								<string>Variable</string>
+								<key>VariableName</key>
+								<string>res</string>
+							</dict>
+						</dict>
+						<key>string</key>
+						<string>￼</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenString</string>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setvariable</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>OutputName</key>
+						<string>Text</string>
+						<key>OutputUUID</key>
+						<string>c7ec931b-58c0-4725-8ffd-7f33590fbe32</string>
+						<key>Type</key>
+						<string>ActionOutput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFSerializationType</key>
+				<string>WFTextTokenAttachment</string>
+				<key>WFVariableName</key>
+				<string>text</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.text.match</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>CustomOutputName</key>
+				<string>MatchText</string>
+				<key>UUID</key>
+				<string>0268dd57-5fcb-4e22-a507-a18f0c849bc7</string>
+				<key>WFMatchTextPattern</key>
+				<string>https?://[^\s"&lt;&gt;\\]+</string>
+				<key>text</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>attachmentsByRange</key>
+						<dict>
+							<key>{0, 1}</key>
+							<dict>
+								<key>Type</key>
+								<string>Variable</string>
+								<key>VariableName</key>
+								<string>text</string>
+							</dict>
+						</dict>
+						<key>string</key>
+						<string>￼</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenString</string>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setvariable</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>OutputName</key>
+						<string>MatchText</string>
+						<key>OutputUUID</key>
+						<string>0268dd57-5fcb-4e22-a507-a18f0c849bc7</string>
+						<key>Type</key>
+						<string>ActionOutput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFSerializationType</key>
+				<string>WFTextTokenAttachment</string>
+				<key>WFVariableName</key>
+				<string>found</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.conditional</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>GroupingIdentifier</key>
+				<string>7a922fa9-5682-4ee3-a60e-32d40cfd26a7</string>
+				<key>WFCondition</key>
+				<integer>101</integer>
+				<key>WFControlFlowMode</key>
+				<integer>0</integer>
+				<key>WFInput</key>
+				<dict>
+					<key>Type</key>
+					<string>Variable</string>
+					<key>Variable</key>
+					<dict>
+						<key>Value</key>
+						<dict>
+							<key>Type</key>
+							<string>Variable</string>
+							<key>VariableName</key>
+							<string>found</string>
+						</dict>
+						<key>WFSerializationType</key>
+						<string>WFTextTokenAttachment</string>
+					</dict>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.text.match</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>CustomOutputName</key>
+				<string>MatchText 1</string>
+				<key>UUID</key>
+				<string>8acd69cd-7564-4b09-82c2-59cc1fa34a3a</string>
+				<key>WFMatchTextPattern</key>
+				<string>@@.*</string>
+				<key>text</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>attachmentsByRange</key>
+						<dict>
+							<key>{0, 1}</key>
+							<dict>
+								<key>Type</key>
+								<string>Variable</string>
+								<key>VariableName</key>
+								<string>text</string>
+							</dict>
+						</dict>
+						<key>string</key>
+						<string>￼</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenString</string>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setvariable</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>OutputName</key>
+						<string>MatchText 1</string>
+						<key>OutputUUID</key>
+						<string>8acd69cd-7564-4b09-82c2-59cc1fa34a3a</string>
+						<key>Type</key>
+						<string>ActionOutput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFSerializationType</key>
+				<string>WFTextTokenAttachment</string>
+				<key>WFVariableName</key>
+				<string>code</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.text.match</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>CustomOutputName</key>
+				<string>MatchText 2</string>
+				<key>UUID</key>
+				<string>241697e7-d21f-47f9-95cc-528c98e1b51b</string>
+				<key>WFMatchTextPattern</key>
+				<string>@@nohost</string>
+				<key>text</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>attachmentsByRange</key>
+						<dict>
+							<key>{0, 1}</key>
+							<dict>
+								<key>Type</key>
+								<string>Variable</string>
+								<key>VariableName</key>
+								<string>text</string>
+							</dict>
+						</dict>
+						<key>string</key>
+						<string>￼</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenString</string>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setvariable</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>OutputName</key>
+						<string>MatchText 2</string>
+						<key>OutputUUID</key>
+						<string>241697e7-d21f-47f9-95cc-528c98e1b51b</string>
+						<key>Type</key>
+						<string>ActionOutput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFSerializationType</key>
+				<string>WFTextTokenAttachment</string>
+				<key>WFVariableName</key>
+				<string>notIG</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.text.match</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>CustomOutputName</key>
+				<string>MatchText 3</string>
+				<key>UUID</key>
+				<string>0e07adb9-2009-4860-997c-0a251a7360e7</string>
+				<key>WFMatchTextPattern</key>
+				<string>@@out</string>
+				<key>text</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>attachmentsByRange</key>
+						<dict>
+							<key>{0, 1}</key>
+							<dict>
+								<key>Type</key>
+								<string>Variable</string>
+								<key>VariableName</key>
+								<string>text</string>
+							</dict>
+						</dict>
+						<key>string</key>
+						<string>￼</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenString</string>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setvariable</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>OutputName</key>
+						<string>MatchText 3</string>
+						<key>OutputUUID</key>
+						<string>0e07adb9-2009-4860-997c-0a251a7360e7</string>
+						<key>Type</key>
+						<string>ActionOutput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFSerializationType</key>
+				<string>WFTextTokenAttachment</string>
+				<key>WFVariableName</key>
+				<string>loggedOut</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.conditional</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>GroupingIdentifier</key>
+				<string>0e67e549-f538-44f5-b47c-59ee182413a1</string>
+				<key>WFCondition</key>
+				<integer>100</integer>
+				<key>WFControlFlowMode</key>
+				<integer>0</integer>
+				<key>WFInput</key>
+				<dict>
+					<key>Type</key>
+					<string>Variable</string>
+					<key>Variable</key>
+					<dict>
+						<key>Value</key>
+						<dict>
+							<key>Type</key>
+							<string>Variable</string>
+							<key>VariableName</key>
+							<string>notIG</string>
+						</dict>
+						<key>WFSerializationType</key>
+						<string>WFTextTokenAttachment</string>
+					</dict>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.notification</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFNotificationActionBody</key>
+				<string>هذي مو صفحة إنستقرام. افتح الستوري في سفاري ثم مشاركة ← «ستوري إنستا».</string>
+				<key>WFNotificationActionSound</key>
+				<false/>
+				<key>WFNotificationActionTitle</key>
+				<string>ستوري إنستا</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.exit</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict/>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.nothing</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict/>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.conditional</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>GroupingIdentifier</key>
+				<string>0e67e549-f538-44f5-b47c-59ee182413a1</string>
+				<key>UUID</key>
+				<string>fcbb5a58-6b6b-47c6-b0b1-ec253c231e28</string>
+				<key>WFControlFlowMode</key>
+				<integer>2</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.conditional</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>GroupingIdentifier</key>
+				<string>53bb7d79-f82f-4d7f-96a4-b987669aa2fa</string>
+				<key>WFCondition</key>
+				<integer>100</integer>
+				<key>WFControlFlowMode</key>
+				<integer>0</integer>
+				<key>WFInput</key>
+				<dict>
+					<key>Type</key>
+					<string>Variable</string>
+					<key>Variable</key>
+					<dict>
+						<key>Value</key>
+						<dict>
+							<key>Type</key>
+							<string>Variable</string>
+							<key>VariableName</key>
+							<string>loggedOut</string>
+						</dict>
+						<key>WFSerializationType</key>
+						<string>WFTextTokenAttachment</string>
+					</dict>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.notification</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFNotificationActionBody</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>attachmentsByRange</key>
+						<dict>
+							<key>{75, 1}</key>
+							<dict>
+								<key>Type</key>
+								<string>Variable</string>
+								<key>VariableName</key>
+								<string>code</string>
+							</dict>
+						</dict>
+						<key>string</key>
+						<string>مو مسجّل دخول: افتح instagram.com في سفاري وسجّل دخولك مرة وحدة، ثم جرّب. (￼)</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenString</string>
+				</dict>
+				<key>WFNotificationActionSound</key>
+				<false/>
+				<key>WFNotificationActionTitle</key>
+				<string>ستوري إنستا</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.exit</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict/>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.nothing</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict/>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.conditional</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>GroupingIdentifier</key>
+				<string>53bb7d79-f82f-4d7f-96a4-b987669aa2fa</string>
+				<key>UUID</key>
+				<string>bb86421d-931f-4fab-b854-36e27881a0fd</string>
+				<key>WFControlFlowMode</key>
+				<integer>2</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.notification</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFNotificationActionBody</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>attachmentsByRange</key>
+						<dict>
+							<key>{30, 1}</key>
+							<dict>
+								<key>Type</key>
+								<string>Variable</string>
+								<key>VariableName</key>
+								<string>code</string>
+							</dict>
+						</dict>
+						<key>string</key>
+						<string>ما لقيت ستوري في هذي الصفحة. (￼)</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenString</string>
+				</dict>
+				<key>WFNotificationActionSound</key>
+				<false/>
+				<key>WFNotificationActionTitle</key>
+				<string>ستوري إنستا</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.exit</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict/>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.nothing</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict/>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.conditional</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>GroupingIdentifier</key>
+				<string>7a922fa9-5682-4ee3-a60e-32d40cfd26a7</string>
+				<key>UUID</key>
+				<string>7cdbc7e1-a76c-4d36-988f-1dd7dbe59abd</string>
+				<key>WFControlFlowMode</key>
+				<integer>2</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.repeat.each</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>GroupingIdentifier</key>
+				<string>a43022e7-149f-472c-b722-b52d0634392e</string>
+				<key>WFControlFlowMode</key>
+				<integer>0</integer>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>Type</key>
+						<string>Variable</string>
+						<key>VariableName</key>
+						<string>found</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setvariable</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>Type</key>
+						<string>Variable</string>
+						<key>VariableName</key>
+						<string>Repeat Item</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFSerializationType</key>
+				<string>WFTextTokenAttachment</string>
+				<key>WFVariableName</key>
+				<string>mediaURL</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.downloadurl</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>CustomOutputName</key>
+				<string>DownloadURL</string>
+				<key>UUID</key>
+				<string>7d7c8b0c-2b9b-48dc-90da-952bb048ae3e</string>
+				<key>WFHTTPMethod</key>
+				<string>GET</string>
+				<key>WFURL</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>attachmentsByRange</key>
+						<dict>
+							<key>{0, 1}</key>
+							<dict>
+								<key>Type</key>
+								<string>Variable</string>
+								<key>VariableName</key>
+								<string>mediaURL</string>
+							</dict>
+						</dict>
+						<key>string</key>
+						<string>￼</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenString</string>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setvariable</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>OutputName</key>
+						<string>DownloadURL</string>
+						<key>OutputUUID</key>
+						<string>7d7c8b0c-2b9b-48dc-90da-952bb048ae3e</string>
+						<key>Type</key>
+						<string>ActionOutput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+				<key>WFSerializationType</key>
+				<string>WFTextTokenAttachment</string>
+				<key>WFVariableName</key>
+				<string>file</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.savetocameraroll</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>Type</key>
+						<string>Variable</string>
+						<key>VariableName</key>
+						<string>file</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.nothing</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict/>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.repeat.each</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>GroupingIdentifier</key>
+				<string>a43022e7-149f-472c-b722-b52d0634392e</string>
+				<key>UUID</key>
+				<string>bacf426e-b5ff-4e60-8bca-d0b0f207f169</string>
+				<key>WFControlFlowMode</key>
+				<integer>2</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.notification</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFNotificationActionBody</key>
+				<string>تم الحفظ في الصور ✅</string>
+				<key>WFNotificationActionSound</key>
+				<false/>
+				<key>WFNotificationActionTitle</key>
+				<string>ستوري إنستا</string>
+			</dict>
+		</dict>
+	</array>
+	<key>WFWorkflowClientVersion</key>
+	<string>2106.0.3</string>
+	<key>WFWorkflowHasOutputFallback</key>
+	<false/>
+	<key>WFWorkflowHasShortcutInputVariables</key>
+	<true/>
+	<key>WFWorkflowIcon</key>
+	<dict>
+		<key>WFWorkflowIconGlyphNumber</key>
+		<integer>59693</integer>
+		<key>WFWorkflowIconStartColor</key>
+		<integer>3679049983</integer>
+	</dict>
+	<key>WFWorkflowInputContentItemClasses</key>
+	<array>
+		<string>WFSafariWebPageContentItem</string>
+	</array>
+	<key>WFWorkflowMinimumClientVersion</key>
+	<integer>900</integer>
+	<key>WFWorkflowMinimumClientVersionString</key>
+	<string>900</string>
+	<key>WFWorkflowNoInputBehavior</key>
+	<dict>
+		<key>Name</key>
+		<string>WFWorkflowNoInputBehaviorShowError</string>
+		<key>Parameters</key>
+		<dict>
+			<key>Error</key>
+			<string>افتح الستوري في سفاري (وأنت مسجّل دخولك في instagram.com) ثم اضغط مشاركة ← «ستوري إنستا».</string>
+		</dict>
+	</dict>
+	<key>WFWorkflowTypes</key>
+	<array>
+		<string>ActionExtension</string>
+	</array>
+</dict>
+</plist>
