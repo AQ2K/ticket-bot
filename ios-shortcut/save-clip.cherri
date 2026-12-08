@@ -1,0 +1,435 @@
+#define name حفظ المقطع
+#define color blue
+#define glyph downloadArrow
+#define inputs url, text, richtext, webpage
+#define from sharesheet
+#define version 17
+
+#include 'actions/scripting'
+#include 'actions/web'
+#include 'actions/text'
+#include 'actions/photos'
+#include 'actions/crypto'
+
+// قواعد هذا الملف (تعلّمناها من التجربة على الجهاز):
+// • ما ثبت على الجهاز: طلب يرجّع JSON ← «إحضار قيمة القاموس» ← نص ← «مطابقة النص» ← تنزيل ← حفظ.
+//   لذلك كل منصة تبدأ بمصدر JSON أو ملف مباشر إن وُجد.
+// • قراءة مصدر صفحة HTML غير مضمونة (النص المحوَّل يفقد السكربتات)، فنجرّب عدة طرق بالتتابع.
+// • نوع ترميز المُدخل (نص/متغيّر) إن خالف ما يتوقعه الإجراء يُهمَل المُدخل بصمت، فالإجراءات
+//   غير المؤكدة نجرّبها بالترميزين.
+// • الفحوص على نواتج «مطابقة النص» أو إجراء بلا ناتج، لا على نص فارغ (النص الفارغ «له قيمة»).
+// • كل فرع يملأ media بنصّ فيه رابط مباشر أو أكثر، والخطوة الأخيرة تحفظ كل رابط فيه.
+
+// «إنشاء HTML» بمُدخل من نوع متغيّر (التعريف القياسي يرمّزه كنص)
+action 'gethtmlfromrichtext' htmlOf(variable input: 'WFInput')
+
+// «توسيع الرابط» بمُدخل من نوع متغيّر
+action 'url.expand' expandLink(variable input: 'URL')
+
+// «إحضار محتويات رابط» مع ترويسات ظاهرة (بعض الإصدارات تتجاهل الترويسات إن كانت مخفية)
+action 'downloadurl' downloadAs(text url: 'WFURL', dictionary! headers: 'WFHTTPHeaders') {
+    "WFHTTPMethod": "GET",
+    "ShowHeaders": true
+}
+
+// طلب POST بجسم JSON وترويسات ظاهرة (يوتيوب)
+action 'downloadurl' postJSON(text url: 'WFURL', dictionary! body: 'WFJSONValues', dictionary! headers: 'WFHTTPHeaders') {
+    "WFHTTPMethod": "POST",
+    "WFHTTPBodyType": "JSON",
+    "ShowHeaders": true
+}
+
+// ── ١) الرابط: من المشاركة، وإلا من الحافظة، وإلا نطلب لصقه ──
+@source = "{ShortcutInput} {Clipboard}"
+@links = matchText("https?://[^\\s\"<>\\\\]+", source)
+if !links {
+    @typed = prompt("الصق رابط المقطع أو الصورة هنا")
+    @links = matchText("https?://[^\\s\"<>\\\\]+", typed)
+}
+if !links {
+    showNotification("ما فيه رابط صالح في: {typed}", "حفظ المقطع", false)
+    stop()
+}
+@first = getFirstItem(links)
+@url = "{first}"
+@media = "-"
+// صفحة HTML مطلوبة (إن لزم) والتعبير الذي يدلّ على أن مصدرها انقرأ
+@pageURL = "-"
+@pageProbe = "-"
+@pageText = "-"
+// ملخّص قصير يظهر في إشعار الفشل لتشخيص المشكلة
+@dbg = "-"
+
+// ── ٢) TikTok: ألبوم الصور إن كان منشور صور، وإلا المقطع الأصلي بدون علامة ──
+if url contains "tiktok.com" {
+    @tk = downloadURL("https://www.tikwm.com/api/?hd=1&url={url}")
+    @tkData = getValue(tk, "data")
+    // الخدمة المجانية تقبل طلباً واحداً في الثانية — محاولة ثانية بعد لحظة
+    if !tkData {
+        wait(2)
+        @tk = downloadURL("https://www.tikwm.com/api/?hd=1&url={url}")
+        @tkData = getValue(tk, "data")
+    }
+    @tkImages = getValue(tkData, "images")
+    if tkImages {
+        @media = "{tkImages}"
+    } else {
+        // في منشورات الصور hdplay/play هو الصوت فقط، لذلك لا نصل هنا إلا للمقاطع
+        @tkHD = getValue(tkData, "hdplay")
+        @tkSD = getValue(tkData, "play")
+        @tkBest = matchText("\\A\\s*https?://[^\\s\"<>\\\\]+", "{tkHD} {tkSD}")
+        @media = "{tkBest}"
+    }
+}
+
+// ── ٣) Instagram (تحضير): كود المنشور وصفحة التضمين ──
+@igCode = "-"
+if url contains "instagram.com/stories/" {
+    showNotification("ستوري إنستقرام ما ينحفظ: إنستقرام ما يعرضه إلا بتسجيل دخول.", "حفظ المقطع", false)
+    stop()
+}
+if url contains "instagram.com" {
+    @ig = "{url}"
+    if url contains "/share/" {
+        @igLongA = expandURL(url)
+        @igLongB = expandLink(url)
+        @ig = "{igLongA} {igLongB} {url}"
+    }
+    @igCodes = matchText("(?:(?<=/p/)|(?<=/reel/)|(?<=/reels/)|(?<=/tv/))[A-Za-z0-9_-]+", ig)
+    if igCodes {
+        @igCodeItem = getFirstItem(igCodes)
+        @igCode = "{igCodeItem}"
+        @pageURL = "https://www.instagram.com/p/{igCode}/embed/captioned/"
+        @pageProbe = "video_url|display_url|EmbeddedMediaImage"
+    }
+}
+
+// ── ٤) Pinterest (تحضير): رقم الـ Pin من الرابط، والرابط القصير نوسّعه أولاً ──
+@pinID = "-"
+@isPin = matchText("pin\\.it/|pinterest\\.", url)
+if isPin {
+    @pinLong = "{url}"
+    if url contains "pin.it/" {
+        @pinLongA = expandURL(url)
+        @pinLongB = expandLink(url)
+        @pinLong = "{pinLongA} {pinLongB}"
+    }
+    @pinIDs = matchText("(?:(?<=/pin/)|(?<=--))\\d\\d\\d\\d\\d+", pinLong)
+    if pinIDs {
+        @pinIDItem = getFirstItem(pinIDs)
+        @pinID = "{pinIDItem}"
+    } else {
+        // تعذّر التوسيع ← نأخذ الرقم من مصدر صفحة الـ Pin
+        @pageURL = "{url}"
+        @pageProbe = "/pin/\\d\\d\\d\\d\\d+"
+    }
+}
+
+// ── ٥) Snapchat (تحضير): كل شيء في صفحة الرابط نفسها ──
+@isSnap = matchText("snapchat\\.com/", url)
+if isSnap {
+    @pageURL = "{url}"
+    @pageProbe = "og:video|sc-cdn\\.net"
+}
+
+// ── قراءة مصدر الصفحة: أربع طرق بالتتابع حتى يظهر فيها ما نبحث عنه ──
+@needPage = matchText("^https", pageURL)
+if needPage {
+    @page = downloadURL("{pageURL}")
+    // ١: «إنشاء HTML» (ترميز نص)
+    @srcA = makeHTML(page)
+    @pageText = "{srcA}"
+    @how = "1"
+    @pageOK = matchText(pageProbe, pageText)
+    if !pageOK {
+        // ٢: «إنشاء HTML» (ترميز متغيّر)
+        @srcB = htmlOf(page)
+        @pageText = "{srcB}"
+        @how = "2"
+        @pageOK = matchText(pageProbe, pageText)
+    }
+    if !pageOK {
+        // ٣: إعادة تسمية الملف إلى txt ليُقرأ نصاً خاماً
+        @srcC = setName(page, "page.txt", true)
+        @pageText = "{srcC}"
+        @how = "3"
+        @pageOK = matchText(pageProbe, pageText)
+    }
+    if !pageOK {
+        // ٤: ترميز Base64 ثم فكّه ليصير بيانات بلا نوع
+        @b64 = base64Encode(page)
+        @srcD = base64Decode(b64)
+        @pageText = "{srcD}"
+        @how = "4"
+        @pageOK = matchText(pageProbe, pageText)
+    }
+    if !pageOK {
+        @pageText = "{page}"
+        @how = "0"
+    }
+    @pageSize = count(pageText, "Characters")
+    @dbg = "ص{how}/{pageSize}"
+}
+
+// ── ٣) Instagram: المقاطع، وصور الألبوم، أو الصورة المفردة ──
+if url contains "instagram.com" {
+    @igVideos = matchText("video_url\\\\*\":\\\\*\"https[^\"]+", pageText)
+    // صور الألبوم: عناصر ليست فيديو، ونستثني العنصر الأب (نفس كود المنشور) لأنه يكرّر الأول
+    @igPhotos = matchText("shortcode\\\\*\":\\\\*\"(?!{igCode}\\\\*\")[\\w-]+\\\\*\",\\\\*\"is_video\\\\*\":false,\\\\*\"display_url\\\\*\":\\\\*\"https[^\"]+", pageText)
+    @igAll = "{igVideos} {igPhotos}"
+    @igHas = matchText("https", igAll)
+    if !igHas {
+        // الصورة المفردة — إلا إذا كان المنشور فيديو بلا رابط ملف (صورته مجرّد غلاف)
+        @igIsVideo = matchText("/reels?/|/tv/|GraphVideo", "{url} {pageText}")
+        if !igIsVideo {
+            @igSingle = matchText("EmbeddedMediaImage[^>]*?src=\"https[^\"]+", pageText)
+            @igAll = "{igSingle}"
+        }
+    }
+    // فكّ ترميز الروابط داخل JSON/HTML
+    @igA = replaceText("\\\\+/", "/", igAll, true, true)
+    @igB = replaceText("\\\\+u0026", "&", igA, true, true)
+    @igC = replaceText("\\\\+u0025", "%", igB, true, true)
+    @igMedia = replaceText("&amp;", "&", igC, true, false)
+    @igGot = matchText("https?://", igMedia)
+    if igGot {
+        @media = "{igMedia}"
+    } else {
+        // احتياط: خدمة kkinstagram تحوّل مباشرة إلى ملف المنشور (العنصر الأول) لمن يعرّف نفسه كبوت
+        @kk = downloadAs("https://kkinstagram.com/p/{igCode}/", {"User-Agent": "TelegramBot (like TwitterBot)"})
+        @dbg = "{dbg} kk0"
+        if kk {
+            // إن رجعت صفحة (لا ملف) فلها نصّ: كلمتان فأكثر أو إحدى هذه الكلمات؛ الملف لا نصّ له
+            @kkPage = matchText("(?i)\\S\\s+\\S|instagram|kkclip|html|error|log ?in", "{kk}")
+            @dbg = "{dbg}1"
+            if !kkPage {
+                savePhoto(kk)
+                showNotification("تم الحفظ في الصور ✅", "حفظ المقطع", false)
+                stop()
+            }
+        }
+    }
+}
+
+// ── ٤) Pinterest: بيانات الـ Pin من خدمة الودجت الرسمية (JSON) ──
+if isPin {
+    @pinFromPage = matchText("(?<=/pin/)\\d\\d\\d\\d\\d+", pageText)
+    if pinFromPage {
+        @pinIDItem2 = getFirstItem(pinFromPage)
+        @pinID = "{pinIDItem2}"
+    }
+    @pid = downloadURL("https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids={pinID}")
+    @pinData = getValue(pid, "data")
+    @pinJSON = replaceText("\\\\+/", "/", "{pinData}", true, true)
+    @dbg = "{dbg} pin:{pinID}"
+    // المقطع: أول mp4 في البيانات (يشمل Idea Pins)، وإلا القيمة المباشرة
+    @pinMP4 = matchText("https://v1\\.pinimg\\.com/videos/[^\"\\\\ ]+?\\.mp4", pinJSON)
+    @pinVideos = getValue(pinData, "videos")
+    @pinVList = getValue(pinVideos, "video_list")
+    @pinV720 = getValue(pinVList, "V_720P")
+    @pinVURL = getValue(pinV720, "url")
+    @pinVid = matchText("\\A\\s*https://v1\\.pinimg\\.com/videos/[^\\s\"\\\\]+?\\.mp4", "{pinMP4} {pinVURL}")
+    if pinVid {
+        @media = "{pinVid}"
+    } else {
+        // الصورة: مسار الملف من أي مقاس، ثم نجرّب النسخة الأصلية بالامتدادات الممكنة
+        @pinImages = getValue(pinData, "images")
+        @pinI564 = getValue(pinImages, "564x")
+        @pinIURL = getValue(pinI564, "url")
+        @pinHashes = matchText("(?<=pinimg\\.com/\\d\\d\\dx/)[0-9a-f/]+(?=\\.\\w)", "{pinIURL} {pinJSON}")
+        if pinHashes {
+            @pinHashItem = getFirstItem(pinHashes)
+            @pinHash = "{pinHashItem}"
+            @pinBest = "-"
+            @pinExts = matchText("\\w+", "jpg png gif webp")
+            for pinExt in pinExts {
+                @pinHave = matchText("https", pinBest)
+                if !pinHave {
+                    @pinTry = downloadURL("https://i.pinimg.com/originals/{pinHash}.{pinExt}")
+                    // الامتداد الخطأ يرجّع رسالة رفض نصية؛ الصورة لا نصّ لها
+                    @pinDenied = matchText("(?i)access ?denied|error|html", "{pinTry}")
+                    if !pinDenied {
+                        @pinBest = "https://i.pinimg.com/originals/{pinHash}.{pinExt}"
+                    }
+                }
+            }
+            @pinHave = matchText("https", pinBest)
+            if !pinHave {
+                @pinBest = "https://i.pinimg.com/736x/{pinHash}.jpg"
+            }
+            @media = "{pinBest}"
+        }
+    }
+}
+
+// ── ٥) Snapchat: Spotlight (مقطع مفرد) أو ستوري/هايلايت حساب عام ──
+if isSnap {
+    // مصدر الصفحة لم يُقرأ على الجهاز ← نطلبه داخل JSON من خدمة Jina Reader
+    @snapReadable = matchText("sc-cdn\\.net", pageText)
+    if !snapReadable {
+        @snapPlain = matchText("\\Ahttps://[^?#\\s]+", url)
+        @jn = downloadAs("https://r.jina.ai/{snapPlain}", {"Accept": "application/json", "X-Return-Format": "html"})
+        @jnData = getValue(jn, "data")
+        @jnHTML = getValue(jnData, "html")
+        @pageText = "{jnHTML}"
+        @jnOK = matchText("sc-cdn\\.net", pageText)
+        if !jnOK {
+            @pageText = "{jn}"
+        }
+        @dbg = "{dbg} jn"
+    }
+    // (أ) المقطع المفرد (Spotlight): رابط og:video
+    @snapShared = "-"
+    @snapOG = matchText("(?<=og:video\" content=\")https[^\"]+", pageText)
+    if snapOG {
+        @snapOGItem = getFirstItem(snapOG)
+        @snapShared = replaceText("&amp;", "&", "{snapOGItem}", true, false)
+    }
+    @snapHas = matchText("https", snapShared)
+    if snapHas {
+        // رابط المشاركة (مقاس 27) عليه علامة سناب؛ نفس الملف بمقاس 1034 بدون علامة وبدون خيارات
+        @snapBase = matchText("\\Ahttps://[^?\\s]+", snapShared)
+        @snapClean = replaceText("(?<=[A-Za-z0-9_-])\\.27(?=\\.|$)", ".1034", "{snapBase}", true, true)
+        @snapIsClean = matchText("\\.1034", snapClean)
+        if snapIsClean {
+            @snapTry = downloadURL("{snapClean}")
+            // إن لم تتوفر النسخة يرجّع الخادم رسالة خطأ نصية؛ الملف لا نصّ له
+            @snapBad = matchText("(?i)error|denied|nosuchkey|not ?found|html", "{snapTry}")
+            if !snapBad {
+                savePhoto(snapTry)
+                showNotification("تم الحفظ في الصور ✅", "حفظ المقطع", false)
+                stop()
+            }
+        }
+        // لا نسخة نظيفة ← نحفظ نسخة المشاركة كما هي
+        @media = "{snapShared}"
+    } else {
+        // (ب) الستوري الحالي: التسلسل الذي يسبقه رابط الستوري (الهايلايتات في صفحة الحساب لا يسبقها رابط)
+        @snapSeg = "-"
+        @snapStory = matchText("href\\\\*\":\\\\*\"[^\"\\\\]+\\\\*\",\\\\*\"playback\\\\*\":.\\\\*\"kind\\\\*\":\\\\*\"story\\\\*\",\\\\*\"sequence\\\\*\":.\\\\*\"items\\\\*\":\\[.*?\\],\\\\*\"endedPolicy", pageText)
+        if snapStory {
+            @snapStoryItem = getFirstItem(snapStory)
+            @snapSeg = "{snapStoryItem}"
+            // الرابط يفتح على سنابة بعينها ← نحفظها وحدها؛ رابط الحساب ← الستوري كله
+            @snapOpen = matchText("(?<=openAtSnapId\\\\\":\\\\\")[A-Za-z0-9_-]+", pageText)
+            if snapOpen {
+                @snapOpenItem = getFirstItem(snapOpen)
+                @snapOne = matchText("{snapOpenItem}\\\\*\",\\\\*\"src\\\\*\":\\\\*\"https(?:[^\"\\\\]|\\\\u0026)+", "{snapSeg}")
+                if snapOne {
+                    @snapOneItem = getFirstItem(snapOne)
+                    @snapSeg = "{snapOneItem}"
+                }
+            }
+        } else {
+            // (ج) صفحة هايلايت: فيها تسلسل واحد هو المطلوب
+            @snapHL = matchText("testid\\\\*\":\\\\*\"highlight-page", pageText)
+            if !snapHL {
+                @snapHL = matchText("/highlight/", url)
+            }
+            if snapHL {
+                @snapSeqs = matchText("sequence\\\\*\":.\\\\*\"items\\\\*\":\\[.*?\\],\\\\*\"endedPolicy", pageText)
+                if snapSeqs {
+                    @snapSeqItem = getFirstItem(snapSeqs)
+                    @snapSeg = "{snapSeqItem}"
+                }
+            }
+        }
+        @snapItems = matchText("(?<=src\\\\\":\\\\\")https(?:[^\"\\\\]|\\\\u0026)+", snapSeg)
+        if snapItems {
+            @snapList = replaceText("\\\\+u0026", "&", "{snapItems}", true, true)
+            // أول ٣٠ عنصراً فقط (بعض الهايلايتات فيها عشرات)
+            @snapFirst = matchText("\\A\\s*\\S+(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?(?:\\s+\\S+)?", snapList)
+            @media = "{snapFirst}"
+        } else {
+            // مصدر الصفحة مقروء فعلاً (فيه بيانات الموقع) لكن بلا مقطع ولا ستوري
+            @snapSeen = matchText("__next_f", pageText)
+            if snapSeen {
+                showNotification("ما لقيت مقطع ولا ستوري معروض في هذا الرابط. الستوري ينحفظ للحسابات العامة فقط، وللهايلايت انسخ رابط الهايلايت نفسه.", "حفظ المقطع", false)
+                stop()
+            }
+        }
+    }
+}
+
+// ── ٦) YouTube (تجريبي): الملف الجاهز بصوته (360p) للمقاطع الأقل من ٨ دقائق والشورتس ──
+@isYT = matchText("youtube\\.com/|youtu\\.be/", url)
+if isYT {
+    @ytIDs = matchText("(?:(?<=[?&]v=)|(?<=youtu\\.be/)|(?<=/shorts/)|(?<=/live/)|(?<=/embed/))[A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-]", url)
+    if ytIDs {
+        @ytIDItem = getFirstItem(ytIDs)
+        @ytID = "{ytIDItem}"
+        // واجهة المشغّل بهوية تطبيق يُعطى روابط مباشرة
+        @ytUA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        @yt = postJSON("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {"videoId": "{ytID}", "contentCheckOk": true, "racyCheckOk": true, "context": {"client": {"clientName": "ANDROID_VR", "clientVersion": "1.60.19", "deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32, "hl": "en", "gl": "US"}}}, {"User-Agent": "{ytUA}", "X-Youtube-Client-Name": "28", "X-Youtube-Client-Version": "1.60.19"})
+        @ytPlay = getValue(yt, "playabilityStatus")
+        @ytStatus = getValue(ytPlay, "status")
+        @ytDetails = getValue(yt, "videoDetails")
+        @ytLen = getValue(ytDetails, "lengthSeconds")
+        @dbg = "yt:{ytStatus}/{ytLen}"
+        // المدة بالثواني: نقبل 0–479 فقط
+        @ytHasLen = matchText("\\d", "{ytLen}")
+        @ytShort = matchText("\\A(?:\\d|\\d\\d|[1-3]\\d\\d|4[0-7]\\d)$", "{ytLen}")
+        if ytHasLen {
+            if !ytShort {
+                showNotification("المقطع ٨ دقايق أو أكثر، ما راح أحفظه.", "حفظ المقطع", false)
+                stop()
+            }
+        }
+        @ytStream = getValue(yt, "streamingData")
+        @ytFormats = getValue(ytStream, "formats")
+        @ytDirect = getValue(ytFormats, "url")
+        @ytText = replaceText("\\\\+/", "/", "{ytFormats}", true, true)
+        @ytURLs = matchText("https://[^\"\\s\\\\]+/videoplayback[^\"\\s\\\\]+", "{ytDirect} {ytText}")
+        if ytURLs {
+            // التنزيل بنفس هوية التطبيق التي طُلب بها الرابط
+            @ytFirst = getFirstItem(ytURLs)
+            @ytFile = downloadAs("{ytFirst}", {"User-Agent": "{ytUA}"})
+            @ytBad = matchText("(?i)error|denied|forbidden|html", "{ytFile}")
+            if !ytBad {
+                savePhoto(ytFile)
+                showNotification("تم الحفظ في الصور ✅", "حفظ المقطع", false)
+                stop()
+            }
+            @dbg = "{dbg} dl"
+        }
+    }
+}
+
+// ── ٧) X / تويتر: المقطع بأعلى جودة، أو كل صور التغريدة بحجمها الأصلي ──
+@isX = matchText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", url)
+if isX {
+    // تحويل مباشر لأول وسيط في التغريدة (أعلى جودة للمقطع)
+    @xDirect = replaceText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", "https://d.fxtwitter.com/", url, true, true)
+    @xAPI = replaceText("^https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/", "https://api.fxtwitter.com/", url, true, true)
+    @xJSON = downloadURL("{xAPI}")
+    @xTweet = getValue(xJSON, "tweet")
+    // تعذّرت قراءة بيانات التغريدة ← نجرّب التحويل المباشر
+    if !xTweet {
+        @media = "{xDirect}"
+    }
+    @xMedia = getValue(xTweet, "media")
+    @xAll = getValue(xMedia, "all")
+    @xAllText = replaceText("\\\\+/", "/", "{xAll}", true, true)
+    @xVideo = matchText("video\\.twimg\\.com", xAllText)
+    if xVideo {
+        @media = "{xDirect}"
+    } else {
+        // تغريدات الصور: كل الصور (تغريدة بلا وسائط تترك media فارغاً ← إشعار)
+        @xPhotos = matchText("https://pbs\\.twimg\\.com/media/[^\"\\s\\\\]+", xAllText)
+        if xPhotos {
+            @media = "{xPhotos}"
+        }
+    }
+}
+
+// ── ٨) الحفظ: كل رابط مباشر في media كما هو بدون أي إعادة ترميز ──
+@found = matchText("https?://[^\\s\"<>\\\\]+", media)
+if !found {
+    showNotification("ما قدرت أطلع الملف ({dbg}) من: {url}", "حفظ المقطع", false)
+    stop()
+}
+for mediaURL in found {
+    @file = downloadURL("{mediaURL}")
+    savePhoto(file)
+}
+showNotification("تم الحفظ في الصور ✅", "حفظ المقطع", false)

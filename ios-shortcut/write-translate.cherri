@@ -1,0 +1,51 @@
+#define name اكتب وترجم
+#define color orange
+#define glyph textBubble
+#define inputs text, richtext
+#define from sharesheet
+#define version 17
+
+#include 'actions/scripting'
+#include 'actions/text'
+#include 'actions/sharing'
+
+// «ترجمة النص» بدون تحديد لغة المصدر ← يبقى افتراضي النظام (اكتشاف اللغة)
+action 'text.translate' translateTo(text text: 'WFInputText', language to: 'WFSelectedLanguage')
+
+// ── ١) الرسالة بالعربي: من المشاركة، وإلا نطلب كتابتها ──
+// الفحوص على ناتج «مطابقة النص» لأن النص الفارغ «له قيمة» في الاختصارات
+@text = "{ShortcutInput}"
+@has = matchText("\\S", text)
+if !has {
+    @typed = prompt("اكتب رسالتك بالعربي")
+    @text = "{typed}"
+    @has = matchText("\\S", text)
+}
+if !has {
+    showNotification("ما كتبت شي", "اكتب وترجم", false)
+    stop()
+}
+
+// نحفظ النص العربي في الحافظة: لو ألغيت عند التأكيد تقدر تلصقه وتعدّله بدل كتابته من جديد
+setClipboard(text)
+
+// ── ٢) الترجمة للإنجليزي، ثم ترجمة عكسية للعربي للتأكد من المعنى ──
+@enOut = translateTo(text, "en_US")
+@en = "{enOut}"
+@ok = matchText("\\S", en)
+if !ok {
+    showNotification("ما طلعت ترجمة. تأكد من الاتصال بالإنترنت أو حمّل اللغة من تطبيق «الترجمة».", "اكتب وترجم", false)
+    stop()
+}
+@backOut = translateTo(en, "ar_AE")
+@back = "{backOut}"
+@message = "{en}"
+@hasBack = matchText("\\S", back)
+if hasBack {
+    @message = "{en}\n\n— للتأكد، معناه لو رجّعناه عربي —\n{back}"
+}
+
+// ── ٣) التأكيد: «موافق» ينسخ الإنجليزي، «إلغاء» يوقف والنص العربي باقٍ في الحافظة ──
+confirm("{message}", "الترجمة (موافق = نسخ)")
+setClipboard(en)
+showNotification("انتسخ النص الإنجليزي — الصقه في المحادثة", "اكتب وترجم", false)
