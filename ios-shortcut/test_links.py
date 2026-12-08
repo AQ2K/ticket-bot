@@ -14,6 +14,7 @@
     SIM_EXPAND=0    «توسيع الرابط» لا يرجّع شيئاً.
     SIM_HEADERS=0   الترويسات المخصّصة تُهمَل.
     SIM_DENY=.jpg   أي رابط يحوي هذا النص يرجّع رسالة رفض (لاختبار بدائل الامتداد).
+    SIM_MOCK=youtubei=/path/resp.json   أي طلب يحوي النص يُجاب من ملف JSON محلي (لخدمة تحجب خادم الاختبار).
     SIM_PLIST=whatsapp.unsigned.plist   اختصار آخر من هذا المجلد بدل «حفظ المقطع».
                     («ترجمة النص» تُحاكى بوسم اللغة فقط، و«فتح الرابط» يُسجَّل ولا يُفتح.)
 """
@@ -28,6 +29,7 @@ SRC_OK = set(os.environ.get('SIM_SRC', ''))
 EXPAND_OK = os.environ.get('SIM_EXPAND', '1') != '0'
 HEADERS_OK = os.environ.get('SIM_HEADERS', '1') != '0'
 DENY = os.environ.get('SIM_DENY', '')
+MOCK = dict(x.split('=', 1) for x in os.environ.get('SIM_MOCK', '').split(',') if '=' in x)
 TMP = Path(tempfile.mkdtemp(prefix='shortcut_test_'))
 
 
@@ -102,13 +104,33 @@ class Run:
     def text(self, param):
         return as_text(self.value(param))
 
+    def fields(self, state):
+        """قاموس «الاختصارات» (WFDictionaryFieldValue) إلى قاموس عادي."""
+        out = {}
+        for it in state['Value']['WFDictionaryFieldValueItems']:
+            kind, val = it['WFItemType'], it['WFValue']
+            if kind == 1:
+                out[self.text(it['WFKey'])] = self.fields(val['Value'])
+            elif kind == 4:
+                out[self.text(it['WFKey'])] = bool(val['Value'])
+            elif kind == 3:
+                out[self.text(it['WFKey'])] = float(self.text(val)) if '.' in self.text(val) else int(self.text(val))
+            else:
+                out[self.text(it['WFKey'])] = self.text(val)
+        return out
+
     # ── الشبكة ──
-    def fetch(self, url, headers=()):
+    def fetch(self, url, headers=(), body=None):
         if DENY and DENY in url:
             return ['<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>']
+        for needle, mock in MOCK.items():
+            if needle in url:
+                return [json.loads(Path(mock).read_text('utf-8'))]
         self.n += 1
         path = TMP / f'f{self.n}'
         extra = [x for k, v in headers for x in ('-H', f'{k}: {v}')] if HEADERS_OK else []
+        if body is not None:
+            extra += ['-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', json.dumps(body)]
         r = subprocess.run(['curl', '-sS', '-L', '--compressed', '-m', '180', '-A', UA, *extra, '-o', str(path),
                             '-w', '%{http_code}|%{content_type}', url], capture_output=True, text=True)
         code, _, ctype = r.stdout.partition('|')
@@ -193,7 +215,8 @@ class Run:
                 out = self.value(p['WFInput'])[:1]
             elif kind == 'downloadurl':
                 items = p.get('WFHTTPHeaders', {}).get('Value', {}).get('WFDictionaryFieldValueItems', [])
-                out = self.fetch(self.text(p['WFURL']), [(self.text(h['WFKey']), self.text(h['WFValue'])) for h in items])
+                body = self.fields(p['WFJSONValues']) if p.get('WFHTTPBodyType') == 'JSON' else None
+                out = self.fetch(self.text(p['WFURL']), [(self.text(h['WFKey']), self.text(h['WFValue'])) for h in items], body)
             elif kind == 'getvalueforkey':
                 src = self.value(p['WFInput'])
                 got = src[0].get(p['WFDictionaryKey']) if src and isinstance(src[0], dict) else None
